@@ -1190,6 +1190,44 @@ button.plan-line:active { opacity: .7; }
 .sc-time { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; }
 .sc-time span { color: var(--ink-3); font-weight: 700; }
 .sc-time .field { text-align: center; font-size: 17px; }
+.wd-card { cursor: pointer; transition: border-color .2s, box-shadow .2s; }
+.wd-card.sel { border-color: var(--cyan); box-shadow: 0 0 0 1px var(--cyan), 0 0 26px -8px var(--cyan); }
+.wd-card.sel .wd-head > b { color: var(--cyan); }
+.wd-row.just { animation: wdJust .9s var(--pop); }
+@keyframes wdJust { 0% { transform: scale(.6); opacity: 0; background: var(--cyan); } 60% { transform: scale(1.03); opacity: 1; } 100% { transform: none; } }
+/* 내가 하는 일: 위에 붙어 있어서 내려가도 계속 누를 수 있다 */
+.wk-pick {
+  position: sticky; top: calc(env(safe-area-inset-top, 0px) + 80px); z-index: 5; padding: 12px; display: grid; gap: 10px;
+  background: linear-gradient(160deg, rgba(40, 30, 92, .96), rgba(24, 18, 62, .96));
+}
+.wk-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.wk-day {
+  height: 38px; border-radius: 12px; font-size: 15px; font-weight: 800; color: var(--ink-2);
+  background: rgba(255, 255, 255, .05); border: 1px solid transparent; transition: background .2s, color .2s, transform .15s var(--pop);
+}
+.wk-day.today { color: var(--yellow); }
+.wk-day[aria-pressed="true"] { background: var(--cyan); color: #04212a; }
+.wk-day:active { transform: scale(.9); }
+.wk-tasks-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--ink-3); padding: 0 2px; }
+.wk-tasks-head b { color: var(--cyan); }
+.wk-tasks-head .chip { font-size: 12px; cursor: pointer; }
+.wk-tasks { display: flex; gap: 7px; overflow-x: auto; scrollbar-width: none; margin: 0 -12px; padding: 2px 12px 4px; scroll-padding: 12px; }
+.wk-tasks::-webkit-scrollbar { display: none; }
+.wk-task {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 14px; border-radius: 14px;
+  font-size: 15px; font-weight: 700; color: var(--ink); white-space: nowrap;
+  background: rgba(255, 255, 255, .08); border: 1px solid var(--edge); transition: transform .15s var(--pop), background .2s;
+}
+.wk-task .emoji { font-size: 17px; }
+.wk-task:active { transform: scale(.9); }
+.wk-task.in { opacity: .45; }
+.wk-task.new { color: var(--ink-3); border-style: dashed; background: transparent; }
+.wk-tasks.editing .wk-task { border-color: rgba(255, 77, 106, .6); }
+.wk-task i { font-style: normal; font-size: 12px; color: var(--red); }
+@media (min-width: 960px) {
+  .wk-pick { top: 96px; }
+  .wk-tasks { flex-wrap: wrap; overflow: visible; }
+}
 @media (min-width: 960px) {
   .wd-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; align-items: start; }
 }

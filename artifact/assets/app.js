@@ -798,24 +798,83 @@ function schedAdd(sc, dows, f, now) {
 const timeOf = b => (b.start ? `${b.start}${b.end ? `~${b.end}` : ''}` : '');
 const schedLine = b => `${timeOf(b) ? `${timeOf(b)} ` : ''}${b.title}`;
 
+// 위에 '내가 하는 일'을 모아 두고, 요일을 고른 다음 일을 누르면 그 요일에 바로 들어간다
+const myTasks = () => (S.sched.tasks || []).filter(t => !t.removed);
 function viewWeek() {
   const todayDow = NOW.getDay();
+  if (UI.wsel == null) UI.wsel = todayDow;
+  const sel = UI.wsel, tasks = myTasks(), editing = !!UI.taskEdit;
+  const selTitles = new Set(blocksOf(sel).map(b => b.title));
   const days = WEEK_DOWS.map((d, n) => {
     const list = blocksOf(d), isToday = d === todayDow;
-    return `<section class="panel wd-card anim${isToday ? ' today' : ''}" style="--i:${1 + n}" aria-label="${DAY[d]}요일">
+    return `<section class="panel wd-card anim${isToday ? ' today' : ''}${d === sel ? ' sel' : ''}" style="--i:${2 + n}" data-wpick="${d}" aria-label="${DAY[d]}요일">
       <div class="wd-head"><b>${DAY[d]}</b>${isToday ? '<span class="chip">오늘</span>' : ''}
-        <button class="wd-add" data-blk-add="${d}" aria-label="${DAY[d]}요일에 넣기">+</button></div>
-      ${list.length ? `<ul class="wd-list">${list.map(b => `<li><button class="wd-row" data-blk="${esc(b.id)}">
+        <button class="wd-add" data-blk-add="${d}" aria-label="${DAY[d]}요일에 직접 넣기">+</button></div>
+      ${list.length ? `<ul class="wd-list">${list.map(b => `<li><button class="wd-row${UI.justAdded === b.id ? ' just' : ''}" data-blk="${esc(b.id)}">
           <span class="emoji" aria-hidden="true">${esc(b.emoji || '📌')}</span>
           <span class="wd-txt"><b>${esc(b.title)}</b>${b.memo ? `<small>${esc(b.memo)}</small>` : ''}</span>
           ${timeOf(b) ? `<span class="wd-time num">${timeOf(b)}</span>` : ''}</button></li>`).join('')}</ul>`
         : '<p class="wd-empty">비어 있어요</p>'}
     </section>`;
   }).join('');
+  UI.justAdded = null;
   return `
     <div class="view-title anim" style="--i:0">${ICON.star}<h1>일정표</h1></div>
     ${ready() ? '' : statusPanel(1)}
+    <section class="panel wk-pick anim" style="--i:1" aria-label="내가 하는 일">
+      <div class="wk-days" role="group" aria-label="넣을 요일">${WEEK_DOWS.map(d =>
+        `<button class="wk-day${d === todayDow ? ' today' : ''}" data-wsel="${d}" aria-pressed="${d === sel}">${DAY[d]}</button>`).join('')}</div>
+      <div class="wk-tasks-head"><span>${editing ? '뺄 일을 누르세요' : `누르면 <b>${DAY[sel]}요일</b>에 들어가요`}</span>
+        ${tasks.length ? `<button class="chip ${editing ? '' : 'soft'}" data-task-edit>${editing ? '다 했어요' : '편집'}</button>` : ''}</div>
+      <div class="wk-tasks${editing ? ' editing' : ''}">${tasks.map(t =>
+        `<button class="wk-task${!editing && selTitles.has(t.title) ? ' in' : ''}" data-task="${esc(t.id)}"><span class="emoji" aria-hidden="true">${esc(t.emoji || '📌')}</span>${esc(t.title)}${editing ? '<i aria-hidden="true">✕</i>' : ''}</button>`).join('')}
+        ${editing ? '' : '<button class="wk-task new" data-task-new>+ 새 일</button>'}</div>
+    </section>
     <div class="wd-grid">${days}</div>`;
+}
+
+// 고른 요일에 그 일을 넣는다(이미 있으면 안 넣음)
+async function dropTask(id) {
+  const t = myTasks().find(x => x.id === id), d = UI.wsel;
+  if (!t) return;
+  if (blocksOf(d).some(b => b.title === t.title)) { toast(`${DAY[d]}요일에 이미 있어요`); return; }
+  const sc = clone(S.sched);
+  sc.blocks = sc.blocks || [];
+  const [b] = schedAdd(sc, [d], { title: t.title, emoji: t.emoji }, new Date().toISOString());
+  UI.justAdded = b.id;
+  try { await putSched(sc); logAct(`일정 추가 · ${DAY[d]} ${t.title}`); } catch (e) { saveFail(); }
+}
+
+// '내가 하는 일' 하나 넣기
+function taskSheet() {
+  let emoji = '📌';
+  openSheet(`<div class="sh-head" style="--c:var(--cyan)"><span class="q-icon"><span class="emoji" aria-hidden="true" id="tkIcon">📌</span></span>
+      <div><h3>내가 하는 일 추가</h3><p>위에 모아 두고 눌러서 요일에 넣어요</p></div></div>
+    <div class="sh-sec"><span class="label">이름</span><input class="field" id="tkTitle" maxlength="30" placeholder="예: 운동, 토익 공부"></div>
+    <div class="sh-sec"><span class="label">아이콘</span><div class="emo-grid" id="tkEmoji">${SCHED_EMOJIS.map(e =>
+      `<button class="emo" data-e="${e}" aria-pressed="${e === emoji}" aria-label="${e}"><span class="emoji">${e}</span></button>`).join('')}</div></div>
+    <div class="btn-row"><button class="btn ghost" id="tkMore">넣고 하나 더</button><button class="btn" id="tkSave">넣기</button></div>`, body => {
+    const $ = q => body.querySelector(q);
+    $('#tkEmoji').addEventListener('click', e => {
+      const b = e.target.closest('[data-e]'); if (!b) return;
+      emoji = b.dataset.e; $('#tkIcon').textContent = emoji;
+      $('#tkEmoji').querySelectorAll('[data-e]').forEach(x => x.setAttribute('aria-pressed', x.dataset.e === emoji));
+    });
+    const save = async more => {
+      const title = $('#tkTitle').value.trim();
+      if (!title) { toast('이름을 넣어 주세요'); $('#tkTitle').focus(); return; }
+      if (myTasks().some(t => t.title === title)) { toast('이미 있어요'); return; }
+      const sc = clone(S.sched);
+      sc.tasks = [...(sc.tasks || []), { id: newId(), title, emoji, at: new Date().toISOString() }];
+      try {
+        await putSched(sc); logAct(`내가 하는 일 추가 · ${title}`); toast('넣었어요');
+        if (more) { $('#tkTitle').value = ''; $('#tkTitle').focus(); } else closeSheet();
+      } catch (e) { saveFail(); }
+    };
+    $('#tkSave').addEventListener('click', () => save(false));
+    $('#tkMore').addEventListener('click', () => save(true));
+    $('#tkTitle').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); save(true); } });
+  });
 }
 
 // 일정 넣기·고치기. preset: { dow }
@@ -2738,10 +2797,26 @@ $view.addEventListener('click', e => {
   if (sp) { if (suppressClick) { suppressClick = false; return; } shopSheet(sp.dataset.shop); return; }
   if (e.target.closest('[data-plan]')) { planSheet(); return; }
   if (e.target.closest('[data-anime-add]')) { animeAddSheet(null); return; }
+  const wsel = e.target.closest('[data-wsel]');
+  if (wsel) { UI.wsel = Number(wsel.dataset.wsel); paint('update'); return; }
+  const task = e.target.closest('[data-task]');
+  if (task) {
+    if (UI.taskEdit) {
+      const sc = clone(S.sched), t = (sc.tasks || []).find(x => x.id === task.dataset.task);
+      Object.assign(t, { removed: true, removedAt: new Date().toISOString() });
+      putSched(sc).then(() => logAct(`내가 하는 일 뺌 · ${t.title}`)).catch(saveFail);
+      if (!myTasks().length) UI.taskEdit = false;
+    } else dropTask(task.dataset.task);
+    return;
+  }
+  if (e.target.closest('[data-task-new]')) { taskSheet(); return; }
+  if (e.target.closest('[data-task-edit]')) { UI.taskEdit = !UI.taskEdit; paint('update'); return; }
   const blk = e.target.closest('[data-blk]');
   if (blk) { schedSheet(blk.dataset.blk); return; }
   const blkAdd = e.target.closest('[data-blk-add]');
   if (blkAdd) { schedSheet(null, { dow: Number(blkAdd.dataset.blkAdd) }); return; }
+  const wpick = e.target.closest('[data-wpick]');
+  if (wpick && Number(wpick.dataset.wpick) !== UI.wsel) { UI.wsel = Number(wpick.dataset.wpick); paint('update'); return; }
   const ani = e.target.closest('[data-anime]');
   if (ani) { animeSheet(ani.dataset.anime); return; }
   if (e.target.closest('[data-budget]')) { budgetSheet(); return; }
@@ -2827,11 +2902,13 @@ function instructions() {
 - 기록을 바꿀 때는 반드시 도구를 써. 도구가 성공하지 않았으면 했다고 말하지 마.
 - 사용자가 말하지 않은 내용을 지어내지 마. 요일이 애매하면 넣기 전에 물어봐.
 - 일정표는 한 주를 요일(월~일)마다 하루 단위로 짠 것이고 매주 반복돼. '월수금 운동', '평일 공부', '토요일 빨래'처럼 말하면 add_schedule. 시간은 사용자가 말했을 때만 start/end에 넣어. 고치거나 빼려면 get_schedule로 id를 찾고 update_schedule/remove_schedule.
+- 일정표 위의 '내가 하는 일'은 사용자가 보통 하는 일 목록이야(요일을 고르고 누르면 그 요일에 들어감). '내가 하는 일은 운동, 공부…'처럼 알려주면 set_my_tasks로 넣고 빼.
 - 앱에 보이는 기록은 전부 도구로 바꿀 수 있어: 일정표, 애니 저장소. 무엇을 고칠지 모르면 get_schedule·get_data로 먼저 찾아봐. 기록은 지우지 않고 숨기기만 해.
 - 오늘 루틴(체크하는 할 일)·돈 관리·내 물건·사고 싶은 것은 지금 앱에서 꺼 두었어. 그런 요청이면 지금은 꺼져 있다고 알려주고, 요일 일정이면 일정표에 넣을지 물어봐.
 - 할 수 없는 건 앱 화면이나 기능을 새로 만들거나 바꾸는 일(코딩)뿐이야. 그런 요청이면 대화 밖 개발 세션에서 한다고 알려줘.
 
 지금: ${TODAY} ${DAY[NOW.getDay()]}요일 ${hm}
+내가 하는 일: ${myTasks().map(t => t.title).join(', ') || '없음'}
 주간 일정표:
 ${week}
 애니 저장소: 본 애니 ${animeOf().length}편 (목록은 get_data 애니). 새로 봤다고 하면 add_anime(search에는 마이애니리스트에서 찾을 영어·일본어 로마자 제목, 시리즈는 보통 1기).`;
@@ -2858,7 +2935,36 @@ function makeTools(before, acts) {
       name: 'get_schedule',
       description: 'Returns the weekly schedule (일정표): for each weekday, the things to do that day (repeat every week), with ids. start/end are optional times.',
       inputSchema: { type: 'object', properties: {} },
-      execute: () => Object.fromEntries(WEEK_DOWS.map(d => [DAY[d], blocksOf(d).map(b => ({ id: b.id, title: b.title, memo: b.memo, start: b.start, end: b.end, emoji: b.emoji }))])),
+      execute: () => ({
+        내가하는일: myTasks().map(t => t.title),
+        ...Object.fromEntries(WEEK_DOWS.map(d => [DAY[d], blocksOf(d).map(b => ({ id: b.id, title: b.title, memo: b.memo, start: b.start, end: b.end, emoji: b.emoji }))])),
+      }),
+    },
+    {
+      name: 'set_my_tasks',
+      description: "Edits '내가 하는 일', the list of things the user usually does, shown at the top of 일정표 so they can tap one into a weekday. add: [{ title, emoji }], remove: titles to hide.",
+      inputSchema: { type: 'object', properties: {
+        add: { type: 'array', items: { type: 'object', properties: { title: { type: 'string' }, emoji: { type: 'string' } }, required: ['title'] } },
+        remove: { type: 'array', items: { type: 'string' } },
+      } },
+      execute: async input => {
+        keep('schedule/main', S.sched);
+        const sc = clone(S.sched), now = new Date().toISOString(), done = [];
+        sc.tasks = sc.tasks || [];
+        for (const r of [].concat(input.remove || [])) {
+          const t = sc.tasks.find(x => !x.removed && x.title === String(r).trim());
+          if (!t) throw new Error(`내가 하는 일에 '${r}'이(가) 없어요`);
+          Object.assign(t, { removed: true, removedAt: now }); done.push(`뺌 ${t.title}`);
+        }
+        for (const a of [].concat(input.add || [])) {
+          const title = String(a.title || '').trim().slice(0, 30);
+          if (!title || sc.tasks.some(x => !x.removed && x.title === title)) continue;
+          sc.tasks.push({ id: newId(), title, emoji: String(a.emoji || '📌').slice(0, 8), at: now }); done.push(`추가 ${title}`);
+        }
+        await putSched(sc);
+        acts.push(`내가 하는 일: ${done.join(', ') || '바뀐 것 없음'}`);
+        return { ok: true, list: sc.tasks.filter(t => !t.removed).map(t => t.title) };
+      },
     },
     {
       name: 'add_schedule',
