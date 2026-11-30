@@ -31,16 +31,22 @@ const banksIn = g => BANKS.filter(b => groupOf(b.id) === g);
 const DEFAULT_SAVINGS = { payday: 10, lastMonth: null, match: 1, accounts: [] };
 const DEFAULT_STOCKS = { holdings: [] };
 
+// hidden: 메뉴·매니저에서 숨긴 화면(기록은 그대로 남고, hidden을 빼면 다시 켜진다)
 const MENU = [
+  { id: 'week', emoji: '🗓️', name: '일정표' },
   { id: 'today', emoji: '📅', name: '오늘 루틴' },
   { id: 'archive', emoji: '🗂️', name: '저장소' },
   { id: 'chat', emoji: '💬', name: '매니저와 대화' },
-  { id: 'money', emoji: '💰', name: '돈 관리' },
-  { id: 'fixed', emoji: '🧾', name: '고정 지출' },
-  { id: 'items', emoji: '🎒', name: '내 물건' },
-  { id: 'shopping', emoji: '🛒', name: '사고 싶은 것' },
+  { id: 'money', emoji: '💰', name: '돈 관리' , hidden: true },
+  { id: 'fixed', emoji: '🧾', name: '고정 지출' , hidden: true },
+  { id: 'items', emoji: '🎒', name: '내 물건' , hidden: true },
+  { id: 'shopping', emoji: '🛒', name: '사고 싶은 것' , hidden: true },
   { id: 'anime', emoji: '📺', name: '애니 저장소' },
 ];
+const SHOWN = MENU.filter(x => !x.hidden);
+// 숨긴 화면의 매니저 도구도 빼 둔다
+const HIDDEN_TOOLS = new Set(['set_balance', 'add_expense', 'add_income', 'update_expense', 'remove_expense', 'transfer', 'cancel_transfer',
+  'set_account_group', 'set_money_plan', 'set_fixed', 'set_budget', 'set_savings', 'set_stock', 'add_item', 'update_item', 'add_shopping', 'update_shopping']);
 
 /* ---------- 작은 도구 ---------- */
 const pad = n => String(n).padStart(2, '0');
@@ -81,6 +87,7 @@ const S = {
   fixed: { list: [] },     // 고정 지출(군적금은 savings에서 저절로, 나머지는 여기)
   budget: { from: null, base: 0, items: [] },  // 관리 목록: 쓸 수 있는 돈을 나눈 칸(from 달부터)
   anime: { list: [] },     // 애니 저장소: 본 애니(마이애니리스트 썸네일)
+  sched: { blocks: [] },   // 주간 일정표: 요일·시각마다 매주 반복되는 칸
   stocks: clone(DEFAULT_STOCKS),     // 주식
 };
 const UI = {
@@ -258,6 +265,20 @@ async function putAnime(v) {
   S.anime = clone(v); refresh();
   return queue('anime/main', () => DB.doc('anime/main').set(v));
 }
+// 주간 일정표: 매주 같은 요일·시각에 반복되는 칸
+async function putSched(v) {
+  if (!DB) throw new Error('저장소에 연결되지 않았어요');
+  S.sched = clone(v); refresh();
+  return queue('schedule/main', () => DB.doc('schedule/main').set(v));
+}
+const blocksOf = dow => (S.sched.blocks || []).filter(b => !b.removed && (dow == null || b.dow === dow)).sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+const toMin = hm => { const [h, m] = String(hm).split(':').map(Number); return h * 60 + m; };
+const toHM = n => `${pad(Math.floor(n / 60))}:${pad(n % 60)}`;
+const normHM = v => {
+  const m = String(v ?? '').trim().match(/^(\d{1,2})(?::(\d{2}))?$/);
+  if (!m || +m[1] > 24 || +(m[2] || 0) > 59 || (+m[1] === 24 && +(m[2] || 0))) return null;
+  return `${pad(+m[1])}:${pad(+(m[2] || 0))}`;
+};
 const animeOf = () => (S.anime.list || []).filter(x => !x.removed);
 // 마이애니리스트에서 찾기: 웹에서는 서버(/api/anime)가 MAL 검색을 대신 불러 준다. 아티팩트에서는 바깥에 못 나가서 안 된다
 async function searchAnime(q) {
@@ -571,6 +592,12 @@ async function connect() {
     S.shopping = v;
     refresh();
   }, () => {});
+  DB.doc('schedule/main').onSnapshot(d => {
+    const v = { blocks: [], ...(d.data() || {}) };
+    if (same(v, S.sched)) return;
+    S.sched = v;
+    refresh();
+  }, () => {});
   DB.doc('anime/main').onSnapshot(d => {
     const v = { list: [], ...(d.data() || {}) };
     if (same(v, S.anime)) return;
@@ -737,6 +764,174 @@ function statusPanel(i) {
 }
 const ready = () => UI.status === 'ok';
 
+/* ---------- 화면: 주간 일정표 ---------- */
+// 매주 반복되는 일정을 요일(월~일) × 시각 칸에 둔다. 칸을 누르면 고치고, 빈 곳을 누르면 그 시각으로 넣는다
+const WEEK_DOWS = [1, 2, 3, 4, 5, 6, 0];
+const SCHED_EMOJIS = ['📌', '⏰', '🍚', '📚', '💻', '💪', '🏃', '🧘', '🚿', '😴', '🧹', '🎧', '📞', '🎮', '📺', '🪖', '✍️', '☕'];
+const DOW_ALIAS = { 일: 0, 월: 1, 화: 2, 수: 3, 목: 4, 금: 5, 토: 6 };
+// '월', '월요일', 1, '평일', '주말', '매일' → 요일 번호들
+function parseDows(list) {
+  const out = new Set();
+  for (const v of [].concat(list ?? [])) {
+    const s = String(v).trim();
+    if (s === '평일') [1, 2, 3, 4, 5].forEach(d => out.add(d));
+    else if (s === '주말') [6, 0].forEach(d => out.add(d));
+    else if (s === '매일') WEEK_DOWS.forEach(d => out.add(d));
+    else if (/^[0-6]$/.test(s)) out.add(Number(s));
+    else if (DOW_ALIAS[s[0]] != null) out.add(DOW_ALIAS[s[0]]);
+    else throw new Error(`요일을 알 수 없어요: ${s}`);
+  }
+  return [...out];
+}
+// 일정 넣기: 자정을 넘기면(23:00~07:00) 그날 밤과 다음 날 새벽 두 칸으로 나눈다
+function schedAdd(sc, dows, f, now) {
+  const s = toMin(f.start), e = toMin(f.end), made = [];
+  const push = (dow, start, end) => {
+    const b = { id: newId(), dow, start, end, title: f.title, emoji: f.emoji || '📌', color: f.color ?? 0, at: now };
+    sc.blocks.push(b); made.push(b);
+  };
+  for (const d of dows) {
+    if (e > s) push(d, f.start, f.end);
+    else { push(d, f.start, '24:00'); if (e > 0) push((d + 1) % 7, '00:00', f.end); }
+  }
+  return made;
+}
+const schedLine = b => `${b.start}~${b.end} ${b.title}`;
+
+// 겹치는 칸은 옆으로 나눠 놓는다
+function laneOf(list) {
+  const out = new Map();
+  let group = [], lanes = [], end = -1;
+  const flush = () => { group.forEach(x => out.set(x.b.id, { lane: x.lane, of: lanes.length })); group = []; lanes = []; };
+  for (const b of list) {
+    const s = toMin(b.start), e = toMin(b.end);
+    if (s >= end) { flush(); end = -1; }
+    let lane = lanes.findIndex(le => le <= s);
+    if (lane < 0) { lane = lanes.length; lanes.push(e); } else lanes[lane] = e;
+    group.push({ b, lane });
+    end = Math.max(end, e);
+  }
+  flush();
+  return out;
+}
+
+function viewWeek() {
+  const all = blocksOf();
+  const first = all.length ? Math.min(...all.map(b => Math.floor(toMin(b.start) / 60))) : 7;
+  const last = all.length ? Math.max(...all.map(b => Math.ceil(toMin(b.end) / 60))) : 23;
+  const from = Math.min(7, first), to = Math.max(23, last);
+  const hours = to - from, todayDow = NOW.getDay();
+  if (UI.wsel == null) UI.wsel = todayDow;
+  const nowMin = NOW.getHours() * 60 + NOW.getMinutes();
+  const cols = WEEK_DOWS.map(d => {
+    const list = blocksOf(d), lanes = laneOf(list);
+    const blocks = list.map(b => {
+      const s = toMin(b.start), e = toMin(b.end), l = lanes.get(b.id);
+      const short = e - s < 45;
+      return `<button class="wk-b${short ? ' short' : ''}${d === todayDow && s <= nowMin && nowMin < e ? ' now' : ''}" data-blk="${esc(b.id)}"
+        style="--c:${PAL[(b.color ?? 0) % PAL.length]}; --t:${(s - from * 60) / 60}; --h:${(e - s) / 60}; --l:${l.lane}; --n:${l.of}"
+        aria-label="${DAY[d]}요일 ${esc(schedLine(b))}"><b>${esc(b.title)}</b>${short ? '' : `<small class="num">${b.start}</small>`}</button>`;
+    }).join('');
+    const line = d === todayDow && nowMin >= from * 60 && nowMin < to * 60 ? `<i class="wk-now" style="--t:${(nowMin - from * 60) / 60}"></i>` : '';
+    return `<div class="wk-col${d === todayDow ? ' today' : ''}" data-dow="${d}" data-from="${from}" data-hours="${hours}">${blocks}${line}</div>`;
+  }).join('');
+  const sel = UI.wsel, selList = blocksOf(sel);
+  return `
+    <div class="view-title anim" style="--i:0">${ICON.star}<h1>일정표</h1></div>
+    ${ready() ? '' : statusPanel(1)}
+    <div class="wk-wrap">
+      <section class="panel wk anim" style="--i:1; --hours:${hours}" aria-label="주간 일정표">
+        <div class="wk-head"><span></span>${WEEK_DOWS.map(d => `<button class="wk-day${d === todayDow ? ' today' : ''}" data-wsel="${d}" aria-pressed="${d === sel}">${DAY[d]}</button>`).join('')}</div>
+        <div class="wk-body">
+          <div class="wk-hours">${Array.from({ length: hours }, (_, i) => `<span class="num">${from + i}</span>`).join('')}</div>
+          ${cols}
+        </div>
+      </section>
+      <div class="wk-side">
+        <div class="sec anim" style="--i:2"><h2>${DAY[sel]}요일</h2><span class="num">${selList.length ? `${selList.length}개` : ''}</span></div>
+        <section class="panel anim wk-list" style="--i:3">
+          ${selList.length ? selList.map(b => `<button class="wk-row" data-blk="${esc(b.id)}" style="--c:${PAL[(b.color ?? 0) % PAL.length]}">
+              <span class="wk-time num">${b.start}<small>${b.end}</small></span>
+              <span class="emoji" aria-hidden="true">${esc(b.emoji || '📌')}</span><b>${esc(b.title)}</b></button>`).join('')
+            : '<p class="empty">아직 정한 일정이 없어요</p>'}
+          <button class="btn" data-blk-add="${sel}">+ 일정 추가</button>
+        </section>
+      </div>
+    </div>`;
+}
+
+// 일정 넣기·고치기. preset: { dow, start, end } (빈 곳을 눌렀을 때)
+function schedSheet(id, preset = {}) {
+  const cur = id ? (S.sched.blocks || []).find(b => b.id === id) : null;
+  const f = {
+    dows: cur ? [cur.dow] : [preset.dow ?? UI.wsel ?? NOW.getDay()],
+    emoji: cur?.emoji || '📌', color: cur?.color ?? 0,
+  };
+  const start = cur?.start || preset.start || '09:00', end = cur?.end || preset.end || toHM(Math.min(24 * 60, toMin(start) + 60));
+  openSheet(`<div class="sh-head" style="--c:${PAL[f.color % PAL.length]}" id="scHead"><span class="q-icon"><span class="emoji" aria-hidden="true" id="scIcon">${esc(f.emoji)}</span></span>
+      <div><h3>${cur ? '일정 고치기' : '일정 추가'}</h3><p>매주 반복돼요</p></div></div>
+    <div class="sh-sec"><span class="label">요일${cur ? '' : ' (여러 개 고를 수 있어요)'}</span>
+      <div class="parts" id="scDow">${WEEK_DOWS.map(d => `<button class="pchip" data-d="${d}" aria-pressed="${f.dows.includes(d)}">${DAY[d]}</button>`).join('')}</div>
+      ${cur ? '' : '<div class="parts" id="scDowQ"><button class="pchip" data-q="평일">평일</button><button class="pchip" data-q="주말">주말</button><button class="pchip" data-q="매일">매일</button></div>'}</div>
+    <div class="sh-sec"><span class="label">이름</span><input class="field" id="scTitle" maxlength="30" placeholder="예: 기상, 점심, 공부" value="${esc(cur?.title || '')}"></div>
+    <div class="sh-sec"><span class="label">시간</span><div class="sc-time"><input class="field num" type="time" id="scStart" step="300" value="${start}"><span>~</span><input class="field num" type="time" id="scEnd" step="300" value="${end === '24:00' ? '00:00' : end}"></div></div>
+    <div class="sh-sec"><span class="label">아이콘</span><div class="emo-grid" id="scEmoji">${SCHED_EMOJIS.map(e =>
+      `<button class="emo" data-e="${e}" aria-pressed="${e === f.emoji}" aria-label="${e}"><span class="emoji">${e}</span></button>`).join('')}</div></div>
+    <div class="sh-sec"><span class="label">색</span><div class="sc-colors" id="scColor">${PAL.map((c, i) =>
+      `<button data-c="${i}" style="--c:${c}" aria-pressed="${i === f.color}" aria-label="색 ${i + 1}"></button>`).join('')}</div></div>
+    <div class="btn-row">${cur ? '<button class="btn ghost" id="scDel">빼기</button>' : '<button class="btn ghost" id="scMore">넣고 하나 더</button>'}<button class="btn" id="scSave">${cur ? '저장' : '넣기'}</button></div>`, body => {
+    const $ = q => body.querySelector(q);
+    const press = (box, attr, on) => box.querySelectorAll(`[${attr}]`).forEach(x => x.setAttribute('aria-pressed', on(x.getAttribute(attr))));
+    const paintDows = () => press($('#scDow'), 'data-d', v => f.dows.includes(Number(v)));
+    $('#scDow').addEventListener('click', e => {
+      const b = e.target.closest('[data-d]'); if (!b) return;
+      const d = Number(b.dataset.d);
+      if (cur) f.dows = [d];
+      else f.dows = f.dows.includes(d) ? f.dows.filter(x => x !== d) : [...f.dows, d];
+      paintDows();
+    });
+    $('#scDowQ')?.addEventListener('click', e => { const b = e.target.closest('[data-q]'); if (b) { f.dows = parseDows(b.dataset.q); paintDows(); } });
+    $('#scEmoji').addEventListener('click', e => { const b = e.target.closest('[data-e]'); if (!b) return; f.emoji = b.dataset.e; $('#scIcon').textContent = f.emoji; press($('#scEmoji'), 'data-e', v => v === f.emoji); });
+    $('#scColor').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (!b) return; f.color = Number(b.dataset.c); $('#scHead').style.setProperty('--c', PAL[f.color]); press($('#scColor'), 'data-c', v => Number(v) === f.color); });
+    const read = () => {
+      const title = $('#scTitle').value.trim();
+      if (!title) { toast('이름을 넣어 주세요'); $('#scTitle').focus(); return null; }
+      if (!f.dows.length) { toast('요일을 골라 주세요'); return null; }
+      const s = normHM($('#scStart').value), e0 = normHM($('#scEnd').value);
+      if (!s || !e0) { toast('시간을 넣어 주세요'); return null; }
+      const e = e0 === '00:00' ? '24:00' : e0;
+      if (s === e) { toast('끝나는 시간을 다시 봐 주세요'); return null; }
+      return { title, start: s, end: e, emoji: f.emoji, color: f.color };
+    };
+    const save = async more => {
+      const v = read(); if (!v) return;
+      const sc = clone(S.sched), now = new Date().toISOString();
+      sc.blocks = sc.blocks || [];
+      if (cur) {
+        if (toMin(v.end) <= toMin(v.start)) { toast('자정을 넘기는 일정은 빼고 새로 넣어 주세요'); return; }
+        const t = sc.blocks.find(b => b.id === id);
+        t.history = [...(t.history || []), { dow: t.dow, start: t.start, end: t.end, title: t.title, emoji: t.emoji, color: t.color, at: now }];
+        Object.assign(t, v, { dow: f.dows[0] });
+      } else schedAdd(sc, f.dows, v, now);
+      try {
+        await putSched(sc);
+        logAct(`일정 ${cur ? '고침' : '추가'} · ${f.dows.map(d => DAY[d]).join('')} ${v.start}~${v.end} ${v.title}`);
+        toast(cur ? '저장했어요' : '넣었어요');
+        if (more) { $('#scTitle').value = ''; $('#scStart').value = $('#scEnd').value; $('#scEnd').value = toHM(Math.min(24 * 60 - 5, toMin(v.end === '24:00' ? '23:00' : v.end) + 60)); $('#scTitle').focus(); }
+        else closeSheet();
+      } catch (err) { saveFail(); }
+    };
+    $('#scSave').addEventListener('click', () => save(false));
+    $('#scMore')?.addEventListener('click', () => save(true));
+    $('#scDel')?.addEventListener('click', async () => {
+      const sc = clone(S.sched);
+      Object.assign(sc.blocks.find(b => b.id === id), { removed: true, removedAt: new Date().toISOString() });
+      try { await putSched(sc); logAct(`일정 뺌 · ${DAY[cur.dow]} ${schedLine(cur)}`); toast('뺐어요 (기록은 남아요)'); closeSheet(); } catch (e) { saveFail(); }
+    });
+    if (!cur) setTimeout(() => $('#scTitle').focus(), 320);
+  });
+}
+
 /* ---------- 화면: 오늘 루틴 ---------- */
 function heroHTML(date, i) {
   const todos = todosOf(date);
@@ -826,7 +1021,7 @@ function viewArchive() {
   if (st.total) stats.push(`<span class="chip soft num">할 일 ${st.done}/${st.total}</span>`);
   stats.push(`<span class="chip num">+${st.xp} XP</span>`);
   const spent = spentIn(mk), nSpend = spendOf(mk).length;
-  stats.push(`<button class="chip soft num" data-money-month="${mk}">쓴 돈 ${won(spent)}${nSpend ? ` · ${nSpend}건` : ''}</button>`);
+  if (SHOWN.some(x => x.id === 'money')) stats.push(`<button class="chip soft num" data-money-month="${mk}">쓴 돈 ${won(spent)}${nSpend ? ` · ${nSpend}건` : ''}</button>`);
 
   // 이번 달·지난 달 대화와 변경 기록: 이번 주 것은 이미 받아 두었고, 나머지는 열 때 불러온다
   if (ready() && mk < TODAY.slice(0, 7)) loadMonthExtras(y, m);
@@ -1571,7 +1766,7 @@ async function backup(btn) {
   btn.textContent = '모으는 중…';
   try {
     const out = { app: '일상 매니저', exportedAt: new Date().toISOString() };
-    for (const col of ['days', 'workout', 'settings', 'money', 'spend', 'transfers', 'balhist', 'savings', 'stocks', 'items', 'shopping', 'fixed', 'budget', 'anime', 'chatlog', 'log', 'chat', 'restored']) {
+    for (const col of ['days', 'workout', 'settings', 'money', 'spend', 'transfers', 'balhist', 'savings', 'stocks', 'items', 'shopping', 'fixed', 'budget', 'anime', 'schedule', 'chatlog', 'log', 'chat', 'restored']) {
       const snap = await DB.collection(col).get();
       out[col] = Object.fromEntries(snap.docs.map(d => [d.id, d.data()]));
     }
@@ -2105,11 +2300,11 @@ function countUp(root) {
   }));
 }
 
-const routeId = () => (MENU.some(x => x.id !== 'chat' && x.id === location.hash.slice(1)) ? location.hash.slice(1) : 'today');
+const routeId = () => (SHOWN.some(x => x.id !== 'chat' && x.id === location.hash.slice(1)) ? location.hash.slice(1) : 'week');
 
 function renderView(id) {
   const item = MENU.find(x => x.id === id);
-  return id === 'today' ? viewToday() : id === 'archive' ? viewArchive() : id === 'money' ? viewMoney()
+  return id === 'week' ? viewWeek() : id === 'today' ? viewToday() : id === 'archive' ? viewArchive() : id === 'money' ? viewMoney()
     : id === 'fixed' ? viewFixed() : id === 'items' ? viewItems() : id === 'shopping' ? viewShopping() : id === 'anime' ? viewAnime() : viewSoon(item);
 }
 
@@ -2125,7 +2320,7 @@ function paint(mode = 'enter') {
     $view.classList.remove('leave');
     $view.innerHTML = renderView(id);
     UI.view = id;
-    document.title = id === 'today' ? '일상 매니저' : `${item.name} · 일상 매니저`;
+    document.title = id === 'week' ? '일상 매니저' : `${item.name} · 일상 매니저`;
     document.querySelectorAll('.menu nav a').forEach(a => (a.dataset.id === id ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
     if (still) {
       scrollTo(0, sy);
@@ -2593,6 +2788,22 @@ $view.addEventListener('click', e => {
   if (sp) { if (suppressClick) { suppressClick = false; return; } shopSheet(sp.dataset.shop); return; }
   if (e.target.closest('[data-plan]')) { planSheet(); return; }
   if (e.target.closest('[data-anime-add]')) { animeAddSheet(null); return; }
+  const wsel = e.target.closest('[data-wsel]');
+  if (wsel) { UI.wsel = Number(wsel.dataset.wsel); paint('update'); return; }
+  const blk = e.target.closest('[data-blk]');
+  if (blk) { schedSheet(blk.dataset.blk); return; }
+  const blkAdd = e.target.closest('[data-blk-add]');
+  if (blkAdd) { schedSheet(null, { dow: Number(blkAdd.dataset.blkAdd) }); return; }
+  const wcol = e.target.closest('.wk-col');
+  if (wcol) {
+    // 빈 곳을 누르면 그 시각(30분 단위)부터 한 시간짜리로
+    const r = wcol.getBoundingClientRect(), hr = r.height / Number(wcol.dataset.hours);
+    const m = Math.floor(((e.clientY - r.top) / hr) * 2) * 30 + Number(wcol.dataset.from) * 60;
+    const s = Math.max(0, Math.min(23 * 60, m));
+    UI.wsel = Number(wcol.dataset.dow);
+    schedSheet(null, { dow: UI.wsel, start: toHM(s), end: toHM(s + 60) });
+    return;
+  }
   const ani = e.target.closest('[data-anime]');
   if (ani) { animeSheet(ani.dataset.anime); return; }
   if (e.target.closest('[data-budget]')) { budgetSheet(); return; }
@@ -2673,51 +2884,28 @@ function instructions() {
   const tk = shiftKey(TODAY, 1);
   const hm = `${pad(NOW.getHours())}:${pad(NOW.getMinutes())}`;
   const split = [1, 2, 3, 4, 5, 6, 0].map(d => `${DAY[d]} ${S.split[d]}`).join(', ');
-  const bal = BANKS.map(b => `${b.name} ${S.money.balances[b.id] == null ? '미입력' : won(S.money.balances[b.id])}`).join(', ');
-  const mk = TODAY.slice(0, 7);
-  const recentSpend = spendOf(mk).slice(-15).map(x => ({ id: x.id, type: x.type === 'in' ? '입금' : '지출', date: x.date, title: x.title, amount: x.amount, bank: bankName(x.bank) || undefined }));
+  const week = WEEK_DOWS.map(d => `${DAY[d]}: ${blocksOf(d).map(schedLine).join(', ') || '없음'}`).join('\n');
   return `너는 '일상 매니저' 앱 안에 있는 매니저야. 사용자가 말하는 대로 앱 안의 기록을 넣고, 고치고, 숨겨.
 규칙:
 - 한국어로 짧고 친근하게 답해. 무엇을 어디에 넣었는지 한 줄로 알려줘.
 - 기록을 바꿀 때는 반드시 도구를 써. 도구가 성공하지 않았으면 했다고 말하지 마.
-- 사용자가 말하지 않은 내용을 지어내지 마. 날짜나 양이 애매하면 넣기 전에 물어봐.
+- 사용자가 말하지 않은 내용을 지어내지 마. 날짜·요일·시간이 애매하면 넣기 전에 물어봐.
 - '오늘', '내일', '토요일' 같은 말은 아래 날짜를 기준으로 YYYY-MM-DD로 바꿔.
-- 내 통장끼리 돈을 옮겼다고 하면 transfer로 기록해(소비가 아님).
-- 사고 싶은 것은 add_shopping, 자주 쓰는 물건과 가격·가진 개수는 add_item으로 넣어.
-- 사고 싶은 것에 있는 걸 '샀어'라고 하면 update_shopping으로 bought true. 얼마를 어느 통장·카드로 냈는지 말했으면 add_expense도 하고, 금액을 모르면 지출은 넣지 말고 물어봐(0원 지출은 넣지 마).
-- 내 물건을 다 썼거나 개수가 바뀌었다고 하면 update_item(다 떨어졌으면 ran_out true).
-- 돈을 썼다고 하면 add_expense로 날짜·금액·내용을 기록해. 카드로 긁었으면 method '나라사랑카드'(신한 통장 돈이라 신한 잔액에서 저절로 빠짐). 통장을 말하면 bank에 넣어.
-- 말로 알려 준 지출·입금은 apply_to_balance true(그 통장 잔액에도 반영). 은행 앱 캡처에서 읽은 거래는 잔액에 이미 들어 있으니 false.
-- 매달 나가는 돈(통신비 같은)은 set_fixed로 고정 지출에 넣어. 군적금은 이미 들어 있어.
-- 쓸 수 있는 돈을 칸으로 나누는 '관리 목록'(예: PX 10만, 옷 7.2만, 출타 저축 20만)을 정하거나 바꾸라고 하면 set_budget. '다음 달'이면 from에 다음 달을 넣어.
-- 지출이 관리 목록의 어느 칸인지 알면 add_expense의 budget에 칸 이름을 넣어. 저축 칸으로 통장끼리 옮겼으면 transfer의 memo에 칸 이름.
-- '남은 돈이 X원이야', '○○에 X원 있어'처럼 잔액을 말하면 그 통장에 set_balance로 맞춰. 이번 달 남은 돈 = 쓸 수 있는 돈 통장 잔액 합계라서 통장이 애매하면 물어봐. 잔액을 맞추면 돈 관리 화면 숫자가 모두 그에 맞게 바뀌어.
-- 시간이 걸리는 할 일은 minutes(분)에, 개수 같은 양은 amount에 넣어. 사이트 개발은 kind "dev", 운동은 kind "workout", 감사한 점 3개는 kind "thanks".
+- 일정표는 매주 반복되는 주간 시간표야. '평일 7시 기상', '월수금 19~21시 운동'처럼 요일·시각이 있는 반복 일정은 add_schedule, 고치거나 빼려면 get_schedule로 id를 찾고 update_schedule/remove_schedule. 자정을 넘기는 일정(취침 23~07시)은 그대로 넣으면 저절로 나뉘어.
+- 특정 날짜에 할 일(체크하는 것)은 오늘 루틴의 할 일: add_todo. 시간이 걸리는 할 일은 minutes(분)에, 개수 같은 양은 amount에 넣어. 사이트 개발은 kind "dev", 운동은 kind "workout", 감사한 점 3개는 kind "thanks".
 - 감사한 점은 그날 자정 전까지만 적을 수 있고, 지나면 탈락이야.
-- 앱에 보이는 기록은 전부 도구로 바꿀 수 있어: 할 일·감사한 점·운동, 잔액·지출·입금·이체(취소 포함), 통장 묶음, 군적금, 주식, 관리 목록, 고정 지출, 예상 월급, 내 물건(개수·가격·다 떨어짐), 사고 싶은 것(샀어요 포함), 애니 저장소. 무엇을 고칠지 모르면 get_data로 먼저 찾아봐. '못 한다'고 하기 전에 맞는 도구가 있는지 꼭 확인해.
+- 앱에 보이는 기록은 전부 도구로 바꿀 수 있어: 일정표, 할 일·감사한 점·운동, 애니 저장소. 무엇을 고칠지 모르면 get_schedule·get_day·get_data로 먼저 찾아봐. 기록은 지우지 않고 숨기기만 해.
+- 돈 관리·내 물건·사고 싶은 것은 지금 앱에서 꺼 두었어. 그런 요청이면 지금은 꺼져 있다고 알려줘.
 - 할 수 없는 건 앱 화면이나 기능을 새로 만들거나 바꾸는 일(코딩)뿐이야. 그런 요청이면 대화 밖 개발 세션에서 한다고 알려줘.
 
 지금: ${TODAY} ${DAY[NOW.getDay()]}요일 ${hm}
+주간 일정표:
+${week}
 오늘(${TODAY}) 할 일: ${JSON.stringify(todosOf(TODAY).map(slim))}
 내일(${tk}) 할 일: ${JSON.stringify(todosOf(tk).map(slim))}
 오늘 운동 부위: ${partOf(TODAY)}, 내일 운동 부위: ${partOf(tk)}
 주간 운동 루틴: ${split}
-돈: 월급날 매달 ${S.money.payday}일, 예상 월급 ${won(expectedSalary())}, 잔액 ${bal}
-${(() => {
-  const p = monthPlan(curCycle());
-  return `이번 달(${p.start}~${p.end}, 월급날부터 다음 월급날 전날까지) 관리: 들어온 돈 ${won(p.income)}${p.salaryIn ? '' : '(월급은 예상)'} − 고정 지출 ${won(p.fixedSum)} = 쓸 수 있는 돈 ${won(p.usable)}, 기록한 지출 ${won(p.spent)}, 남은 돈 ${won(p.left)}${p.leftFromBanks ? ` (= ${p.bankNames} 실제 잔액)` : ''}, 월급날까지 ${p.daysLeft}일`;
-})()}
-관리 목록${S.budget.from ? `(${S.budget.from}부터)` : ''}: ${JSON.stringify(budgetItems().map(b => ({ name: b.name, amount: b.amount, kind: BUDGET_KIND[b.kind] })))}
-고정 지출: ${JSON.stringify(fixedRows().map(x => ({ id: x.id, name: x.name, amount: x.amount, day: x.day })))}
-통장 역할: 농협=월급 통장, 신한=나라사랑 통장(나라사랑카드와 같은 돈), 카카오뱅크=따로 모으는 돈, 토스=아직 안 정함. ${['use', 'save', ''].map(g => `${GROUP_NAME[g]} = ${banksIn(g).map(b => b.name).join(' + ') || '없음'}`).join(', ')}.
-군적금: ${savPlan().accts.map(a => `${a.short} ${won(a.bal)}(매달 ${manwon(a.monthly)})`).join(', ') || '없음'}, 만기 예상 ${won(savPlan().payout)} (매달 ${S.savings.payday}일 자동 입금, 앱이 알아서 채움)
-주식: ${stockSum().rows.map(r => `${r.name} ${r.qty}주 평균 ${won(r.avg)} 현재가 ${r.price != null ? won(r.price) : '미입력'}`).join(', ') || '없음'} (현재가를 말하면 set_stock)
-이번 달(${mk}) 쓴 돈 합계 ${won(spentIn(mk))}, 최근 내역: ${JSON.stringify(recentSpend)}
-내 물건: ${JSON.stringify(itemsOf().map(x => [x.name, x.qty != null ? `${x.qty}${x.unit || '개'}` : '', x.price]))}
-사고 싶은 것: ${JSON.stringify(shopOf().filter(x => !x.done).map(x => [x.name, x.price ?? '미정']))}
-애니 저장소: 본 애니 ${animeOf().length}편 (목록은 get_data 애니). 새로 봤다고 하면 add_anime(search에는 마이애니리스트에서 찾을 영어·일본어 로마자 제목, 시리즈는 보통 1기).
-지출은 add_expense(분류: ${CATS.map(c => c.name).join(', ')}), 들어온 돈은 add_income으로 기록해. 기록은 지우지 않고 숨기기만 해.
-사진이 오면: 은행·카드 앱 화면이면 보이는 통장 잔액은 set_balance로, 거래는 add_expense/add_income으로 넣어. 최근 내역에 이미 있는 거래(같은 날짜·금액)는 다시 넣지 마. 화면이 흐리거나 확실하지 않은 숫자는 넣지 말고 물어봐. 넣은 것을 한 줄씩 알려줘.`;
+애니 저장소: 본 애니 ${animeOf().length}편 (목록은 get_data 애니). 새로 봤다고 하면 add_anime(search에는 마이애니리스트에서 찾을 영어·일본어 로마자 제목, 시리즈는 보통 1기).`;
 }
 
 function makeTools(before, acts) {
@@ -2730,7 +2918,81 @@ function makeTools(before, acts) {
   };
   const dayNote = d => `${dotDate(d)}`;
   const dayPath = d => `days/${d}`;
+  const findBlock = id => {
+    const b = blocksOf().find(x => x.id === String(id));
+    if (!b) throw new Error(`id ${id} 일정이 없어요. get_schedule로 먼저 확인하세요`);
+    return b;
+  };
+  const needHM = (v, name) => { const hm = normHM(v); if (!hm) throw new Error(`${name}은(는) HH:MM 형식이어야 해요`); return hm; };
   return [
+    {
+      name: 'get_schedule',
+      description: 'Returns the weekly timetable (일정표): blocks that repeat every week, grouped by weekday, with ids.',
+      inputSchema: { type: 'object', properties: {} },
+      execute: () => Object.fromEntries(WEEK_DOWS.map(d => [DAY[d], blocksOf(d).map(b => ({ id: b.id, start: b.start, end: b.end, title: b.title, emoji: b.emoji }))])),
+    },
+    {
+      name: 'add_schedule',
+      description: 'Adds a block to the weekly timetable (repeats every week). days: weekdays like ["월","수"] or "평일", "주말", "매일". start/end HH:MM (24h; end "24:00" = midnight). If end is earlier than start (e.g. sleep 23:00~07:00) it is split across midnight automatically.',
+      inputSchema: { type: 'object', properties: {
+        days: { type: 'array', items: { type: 'string' } }, start: { type: 'string' }, end: { type: 'string' },
+        title: { type: 'string' }, emoji: { type: 'string', description: 'one emoji' },
+      }, required: ['days', 'start', 'end', 'title'] },
+      execute: async input => {
+        const dows = parseDows(input.days);
+        if (!dows.length) throw new Error('days가 비어 있어요');
+        const title = String(input.title || '').trim().slice(0, 30);
+        if (!title) throw new Error('title이 비어 있어요');
+        const start = needHM(input.start, 'start'), end = needHM(input.end, 'end');
+        if (start === end) throw new Error('start와 end가 같아요');
+        keep('schedule/main', S.sched);
+        const sc = clone(S.sched); sc.blocks = sc.blocks || [];
+        const made = schedAdd(sc, dows, { title, start, end: end === '00:00' ? '24:00' : end, emoji: String(input.emoji || '📌').slice(0, 8), color: sc.blocks.length % PAL.length }, new Date().toISOString());
+        await putSched(sc);
+        acts.push(`일정 추가: ${dows.map(d => DAY[d]).join('')} ${start}~${end} ${title}`);
+        return { ok: true, ids: made.map(b => b.id) };
+      },
+    },
+    {
+      name: 'update_schedule',
+      description: 'Changes one block of the weekly timetable by id (from get_schedule): title, start, end (HH:MM), day (one weekday), emoji.',
+      inputSchema: { type: 'object', properties: {
+        id: { type: 'string' }, title: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, day: { type: 'string' }, emoji: { type: 'string' },
+      }, required: ['id'] },
+      execute: async input => {
+        findBlock(input.id);
+        keep('schedule/main', S.sched);
+        const sc = clone(S.sched), t = sc.blocks.find(b => b.id === String(input.id)), now = new Date().toISOString();
+        const next = { ...t };
+        if (input.title) next.title = String(input.title).trim().slice(0, 30);
+        if (input.start) next.start = needHM(input.start, 'start');
+        if (input.end) { const e = needHM(input.end, 'end'); next.end = e === '00:00' ? '24:00' : e; }
+        if (input.day != null) next.dow = parseDows([input.day])[0];
+        if (input.emoji) next.emoji = String(input.emoji).slice(0, 8);
+        if (toMin(next.end) <= toMin(next.start)) throw new Error('end가 start보다 늦어야 해요. 자정을 넘기면 지우고 add_schedule로 다시 넣어');
+        t.history = [...(t.history || []), { dow: t.dow, start: t.start, end: t.end, title: t.title, emoji: t.emoji, at: now }];
+        Object.assign(t, next);
+        await putSched(sc);
+        acts.push(`일정 고침: ${DAY[t.dow]} ${schedLine(t)}`);
+        return { ok: true };
+      },
+    },
+    {
+      name: 'remove_schedule',
+      description: 'Hides blocks from the weekly timetable by ids (from get_schedule). The record is kept.',
+      inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } } }, required: ['ids'] },
+      execute: async input => {
+        const ids = [].concat(input.ids || []).map(String);
+        ids.forEach(findBlock);
+        keep('schedule/main', S.sched);
+        const sc = clone(S.sched), now = new Date().toISOString();
+        const gone = sc.blocks.filter(b => ids.includes(b.id));
+        gone.forEach(b => Object.assign(b, { removed: true, removedAt: now }));
+        await putSched(sc);
+        acts.push(`일정 뺌: ${gone.map(b => `${DAY[b.dow]} ${b.title}`).join(', ')}`);
+        return { ok: true };
+      },
+    },
     {
       name: 'get_day',
       description: 'Returns the to-dos (with ids) and the workout part/plan for one date (YYYY-MM-DD).',
@@ -3112,9 +3374,9 @@ function makeTools(before, acts) {
     },
     {
       name: 'get_data',
-      description: 'Reads records shown in the app so you can find what to change (ids, names, amounts): 내 물건, 사고 싶은 것, 지출 내역, 이체, 군적금, 주식, 관리 목록, 고정 지출, 잔액 기록, 돈 설정. month (YYYY-MM) for 지출 내역·이체·잔액 기록.',
+      description: 'Reads records shown in the app so you can find what to change (ids, titles): 애니 저장소.',
       inputSchema: { type: 'object', properties: {
-        kind: { type: 'string', enum: ['내 물건', '사고 싶은 것', '지출 내역', '이체', '군적금', '주식', '관리 목록', '고정 지출', '잔액 기록', '돈 설정', '애니'] },
+        kind: { type: 'string', enum: ['애니'] },
         month: { type: 'string', description: 'YYYY-MM' },
       }, required: ['kind'] },
       execute: async input => {
@@ -3343,7 +3605,7 @@ function makeTools(before, acts) {
         return { ok: true };
       },
     },
-  ];
+  ].filter(t => !HIDDEN_TOOLS.has(t.name));
 }
 
 async function undoTurn(at) {
@@ -3364,6 +3626,7 @@ async function undoTurn(at) {
       else if (col === 'budget') await putBudget(val || { from: null, base: 0, items: [] });
       else if (col === 'savings') await putSavings(val || clone(DEFAULT_SAVINGS));
       else if (col === 'anime') await putAnime(val || { list: [] });
+      else if (col === 'schedule') await putSched(val || { blocks: [] });
       else if (col === 'stocks') await putStocks(val || clone(DEFAULT_STOCKS));
     }
     delete UI.undo[at];
@@ -3410,7 +3673,7 @@ function liveUpdate() {
 async function send() {
   if (UI.pending) { UI.ctl?.abort(); return; }
   const img = UI.img;
-  const text = $input.value.trim() || (img ? '이 은행 앱 화면을 보고 잔액과 거래 내역을 넣어줘' : '');
+  const text = $input.value.trim() || (img ? '이 사진을 보고 일정표에 넣어줘' : '');
   if (!text) return;
   if (!SAMPLE) { toast('이 화면에서는 매니저를 부를 수 없어요'); return; }
   $input.value = '';
@@ -3487,7 +3750,7 @@ $input.addEventListener('input', () => { $input.style.height = ''; $input.style.
 /* ---------- 메뉴 ---------- */
 function setupMenu() {
   const menu = document.getElementById('menu'), btn = document.getElementById('menuBtn');
-  menu.querySelector('nav').innerHTML = MENU.map((x, i) => `
+  menu.querySelector('nav').innerHTML = SHOWN.map((x, i) => `
     <a href="#${x.id}" data-id="${x.id}" style="--i:${i}">
       <span class="m-icon"><span class="emoji" aria-hidden="true">${x.emoji}</span></span>${x.name}
       <svg class="m-go" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -3523,10 +3786,10 @@ setupMenu();
 $fab.addEventListener('click', () => ($mgr.classList.contains('open') ? closeChat() : openChat()));
 addEventListener('hashchange', () => {
   closeSheet();
-  if (location.hash === '#chat') { location.hash = '#today'; openChat(); return; }
+  if (location.hash === '#chat') { location.hash = '#week'; openChat(); return; }
   paint('route');
 });
-if (location.hash === '#chat') { location.hash = '#today'; setTimeout(openChat, 400); }
+if (location.hash === '#chat') { location.hash = '#week'; setTimeout(openChat, 400); }
 paint('enter');
 connect();
 
