@@ -1162,68 +1162,34 @@ button.plan-line:active { opacity: .7; }
   .ani-title { font-size: 13px; }
 }
 
-/* ---------- 주간 일정표 ---------- */
-.wk-wrap { display: grid; gap: 14px; min-width: 0; }
-.wk { --hr: 46px; padding: 12px 10px 14px 6px; }
-.wk-head, .wk-body { display: grid; grid-template-columns: 26px repeat(7, minmax(0, 1fr)); gap: 0 3px; }
-.wk-head { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 64px); z-index: 2; padding: 6px 0; margin: -6px 0 2px; border-radius: 14px; background: rgba(22, 17, 56, .92); }
-.wk-day {
-  height: 34px; border-radius: 11px; font-size: 14px; font-weight: 800; color: var(--ink-2);
-  background: rgba(255, 255, 255, .04); border: 1px solid transparent; transition: background .2s, color .2s;
+/* ---------- 주간 일정표: 요일마다 하루 카드 ---------- */
+.wd-grid { display: grid; gap: 12px; }
+.wd-card { padding: 14px 14px 12px; display: grid; gap: 8px; align-content: start; }
+.wd-card.today { border-color: rgba(255, 232, 26, .55); box-shadow: 0 0 0 1px rgba(255, 232, 26, .25), 0 10px 40px -20px rgba(0, 0, 0, .8); }
+.wd-head { display: flex; align-items: center; gap: 8px; }
+.wd-head > b { font-size: 20px; font-weight: 800; }
+.wd-card.today .wd-head > b { color: var(--yellow); }
+.wd-head .chip { font-size: 12px; }
+.wd-add {
+  margin-left: auto; width: 34px; height: 34px; border-radius: 12px; font-size: 22px; font-weight: 700; line-height: 1;
+  color: var(--ink-2); background: var(--glass-2); border: 1px solid var(--edge);
 }
-.wk-day.today { color: var(--yellow); }
-.wk-day[aria-pressed="true"] { background: var(--glass-2); border-color: var(--edge); color: var(--ink); }
-.wk-day.today[aria-pressed="true"] { color: var(--yellow); border-color: rgba(255, 232, 26, .5); }
-.wk-hours { display: grid; grid-auto-rows: var(--hr); }
-.wk-hours span { font-size: 10px; color: var(--ink-3); text-align: right; padding-right: 5px; transform: translateY(-6px); }
-.wk-hours span:first-child { transform: none; }
-.wk-col {
-  position: relative; height: calc(var(--hours) * var(--hr)); border-radius: 8px; cursor: pointer;
-  background: repeating-linear-gradient(to bottom, rgba(255, 255, 255, .07) 0 1px, transparent 1px var(--hr)), rgba(255, 255, 255, .02);
+.wd-add:active { transform: scale(.9); }
+.wd-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.wd-row {
+  width: 100%; display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  padding: 10px 12px; border-radius: 14px; text-align: left; color: var(--ink); background: rgba(255, 255, 255, .05);
 }
-.wk-col.today { background: repeating-linear-gradient(to bottom, rgba(255, 255, 255, .08) 0 1px, transparent 1px var(--hr)), rgba(255, 232, 26, .06); }
-.wk-b {
-  position: absolute; top: calc(var(--t) * var(--hr) + 1px); height: calc(var(--h) * var(--hr) - 2px);
-  left: calc(100% / var(--n) * var(--l)); width: calc(100% / var(--n) - 1px);
-  display: flex; flex-direction: column; align-items: flex-start; gap: 1px; overflow: hidden;
-  padding: 4px 3px; border-radius: 7px; text-align: left;
-  background: color-mix(in srgb, var(--c) 26%, #15103a); border: 1px solid color-mix(in srgb, var(--c) 55%, transparent);
-  border-left: 3px solid var(--c); color: var(--ink); transition: transform .15s var(--pop);
-}
-.wk-b:active { transform: scale(.95); }
-.wk-b.now { box-shadow: 0 0 0 2px var(--c), 0 0 18px -2px var(--c); }
-.wk-b b { font-size: 11px; font-weight: 800; line-height: 1.2; word-break: keep-all; overflow-wrap: anywhere; }
-.wk-b small { font-size: 9px; color: var(--ink-2); }
-.wk-b.short { justify-content: center; padding-block: 0; }
-.wk-b.short b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.wk-now { position: absolute; left: -3px; right: -3px; top: calc(var(--t) * var(--hr)); height: 2px; background: var(--red); border-radius: 2px; z-index: 1; pointer-events: none; box-shadow: 0 0 8px var(--red); }
-.wk-now::before { content: ""; position: absolute; left: -3px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
-.wk-list { display: grid; gap: 6px; padding: 12px; }
-.wk-row {
-  display: grid; grid-template-columns: 52px 26px minmax(0, 1fr); align-items: center; gap: 8px;
-  padding: 10px 12px; border-radius: 16px; text-align: left; color: var(--ink);
-  background: rgba(255, 255, 255, .04); border-left: 3px solid var(--c);
-}
-.wk-row:active { transform: scale(.98); }
-.wk-row b { font-size: 16px; font-weight: 700; }
-.wk-row .emoji { font-size: 20px; }
-.wk-time { display: grid; font-size: 14px; font-weight: 700; line-height: 1.25; }
-.wk-time small { font-size: 12px; color: var(--ink-3); font-weight: 600; }
-.wk-list .btn { margin-top: 6px; }
+.wd-row:active { transform: scale(.98); }
+.wd-row .emoji { font-size: 20px; }
+.wd-txt { display: grid; min-width: 0; }
+.wd-txt b { font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+.wd-txt small { font-size: 13px; color: var(--ink-3); overflow-wrap: anywhere; }
+.wd-time { font-size: 13px; font-weight: 700; color: var(--ink-2); white-space: nowrap; }
+.wd-empty { margin: 0; font-size: 14px; color: var(--ink-3); padding: 2px 2px 4px; }
 .sc-time { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; }
 .sc-time span { color: var(--ink-3); font-weight: 700; }
 .sc-time .field { text-align: center; font-size: 17px; }
-.sc-colors { display: flex; gap: 10px; }
-.sc-colors button { width: 36px; height: 36px; border-radius: 50%; background: var(--c); border: 3px solid transparent; transition: transform .15s var(--pop); }
-.sc-colors button[aria-pressed="true"] { border-color: var(--ink); transform: scale(1.1); }
 @media (min-width: 960px) {
-  .wk-wrap { grid-template-columns: minmax(0, 1fr) 340px; gap: 24px; align-items: start; }
-  .wk { --hr: 52px; padding: 16px 16px 18px 10px; }
-  .wk-head, .wk-body { grid-template-columns: 34px repeat(7, minmax(0, 1fr)); gap: 0 6px; }
-  .wk-head { top: 96px; }
-  .wk-hours span { font-size: 12px; }
-  .wk-b { padding: 6px 7px; border-radius: 9px; }
-  .wk-b b { font-size: 13px; }
-  .wk-b small { font-size: 11px; }
-  .wk-side { position: sticky; top: 100px; display: grid; gap: 14px; }
+  .wd-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; align-items: start; }
 }

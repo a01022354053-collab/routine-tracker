@@ -16,7 +16,7 @@
       <button class="menu-btn" id="menuBtn" aria-label="메뉴 열기" aria-controls="menu" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 6.5h16" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M4 12h16" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M4 17.5h16" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
       </button>
-      <div class="lv">
+      <div class="lv" hidden>
         <div class="lv-badge">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 0Q13.9 10.1 24 12 13.9 13.9 12 24 10.1 13.9 0 12 10.1 10.1 12 0Z" fill="#ffe81a"/></svg>
           <b id="lvNum">1</b>
@@ -26,7 +26,7 @@
           <div class="xpbar"><i id="xpFill"></i></div>
         </div>
       </div>
-      <div class="streak" role="img" aria-label="연속 올클리어"><span class="emoji" aria-hidden="true">🔥</span><span id="streak">0</span></div>
+      <div class="streak" hidden role="img" aria-label="연속 올클리어"><span class="emoji" aria-hidden="true">🔥</span><span id="streak">0</span></div>
     </div>
   </header>
   <main id="view"></main>
@@ -49,10 +49,9 @@
     </header>
     <div class="mgr-list" id="mgrList" aria-live="polite"></div>
     <div class="mgr-quick" id="mgrQuick">
-      <button class="chip soft" data-q="오늘 할 일 다 했어">오늘 다 했어</button>
-      <button class="chip soft" data-q="내일 할 일에 ">내일 할 일 추가</button>
-      <button class="chip soft" data-q="내일 운동은 ">내일 운동</button>
-      <button class="chip soft" data-q="일정표에 ">일정 추가</button>
+      <button class="chip soft" data-q="평일마다 ">평일 일정</button>
+      <button class="chip soft" data-q="주말마다 ">주말 일정</button>
+      <button class="chip soft" data-q="일정표에서 ">일정 고치기</button>
     </div>
     <div class="img-chip" id="chatImg" hidden><img alt="보낼 사진"><button type="button" aria-label="사진 빼기"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button></div>
     <form id="chatForm" class="mgr-form">

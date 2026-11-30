@@ -34,7 +34,7 @@ const DEFAULT_STOCKS = { holdings: [] };
 // hidden: 메뉴·매니저에서 숨긴 화면(기록은 그대로 남고, hidden을 빼면 다시 켜진다)
 const MENU = [
   { id: 'week', emoji: '🗓️', name: '일정표' },
-  { id: 'today', emoji: '📅', name: '오늘 루틴' },
+  { id: 'today', emoji: '📅', name: '오늘 루틴' , hidden: true },
   { id: 'archive', emoji: '🗂️', name: '저장소' },
   { id: 'chat', emoji: '💬', name: '매니저와 대화' },
   { id: 'money', emoji: '💰', name: '돈 관리' , hidden: true },
@@ -45,7 +45,8 @@ const MENU = [
 ];
 const SHOWN = MENU.filter(x => !x.hidden);
 // 숨긴 화면의 매니저 도구도 빼 둔다
-const HIDDEN_TOOLS = new Set(['set_balance', 'add_expense', 'add_income', 'update_expense', 'remove_expense', 'transfer', 'cancel_transfer',
+const HIDDEN_TOOLS = new Set(['get_day', 'add_todo', 'update_todo', 'remove_todo', 'set_thanks', 'set_workout', 'set_weekly_split',
+  'set_balance', 'add_expense', 'add_income', 'update_expense', 'remove_expense', 'transfer', 'cancel_transfer',
   'set_account_group', 'set_money_plan', 'set_fixed', 'set_budget', 'set_savings', 'set_stock', 'add_item', 'update_item', 'add_shopping', 'update_shopping']);
 
 /* ---------- 작은 도구 ---------- */
@@ -87,7 +88,7 @@ const S = {
   fixed: { list: [] },     // 고정 지출(군적금은 savings에서 저절로, 나머지는 여기)
   budget: { from: null, base: 0, items: [] },  // 관리 목록: 쓸 수 있는 돈을 나눈 칸(from 달부터)
   anime: { list: [] },     // 애니 저장소: 본 애니(마이애니리스트 썸네일)
-  sched: { blocks: [] },   // 주간 일정표: 요일·시각마다 매주 반복되는 칸
+  sched: { blocks: [] },   // 주간 일정표: 요일마다 할 것들(매주 반복)
   stocks: clone(DEFAULT_STOCKS),     // 주식
 };
 const UI = {
@@ -265,15 +266,15 @@ async function putAnime(v) {
   S.anime = clone(v); refresh();
   return queue('anime/main', () => DB.doc('anime/main').set(v));
 }
-// 주간 일정표: 매주 같은 요일·시각에 반복되는 칸
+// 주간 일정표: 요일마다 그날 할 것들, 매주 반복
 async function putSched(v) {
   if (!DB) throw new Error('저장소에 연결되지 않았어요');
   S.sched = clone(v); refresh();
   return queue('schedule/main', () => DB.doc('schedule/main').set(v));
 }
-const blocksOf = dow => (S.sched.blocks || []).filter(b => !b.removed && (dow == null || b.dow === dow)).sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
-const toMin = hm => { const [h, m] = String(hm).split(':').map(Number); return h * 60 + m; };
-const toHM = n => `${pad(Math.floor(n / 60))}:${pad(n % 60)}`;
+// 시간 있는 것은 시각 순으로 먼저, 없는 것은 넣은 순서대로
+const blocksOf = dow => (S.sched.blocks || []).filter(b => !b.removed && (dow == null || b.dow === dow))
+  .sort((a, b) => (!a.start - !b.start) || String(a.start || '').localeCompare(String(b.start || '')) || String(a.at || '').localeCompare(String(b.at || '')));
 const normHM = v => {
   const m = String(v ?? '').trim().match(/^(\d{1,2})(?::(\d{2}))?$/);
   if (!m || +m[1] > 24 || +(m[2] || 0) > 59 || (+m[1] === 24 && +(m[2] || 0))) return null;
@@ -765,7 +766,7 @@ function statusPanel(i) {
 const ready = () => UI.status === 'ok';
 
 /* ---------- 화면: 주간 일정표 ---------- */
-// 매주 반복되는 일정을 요일(월~일) × 시각 칸에 둔다. 칸을 누르면 고치고, 빈 곳을 누르면 그 시각으로 넣는다
+// 한 주를 요일(월~일)마다 하루 카드로 둔다. 카드 안에는 그날 할 것들(시간은 있어도 되고 없어도 된다), 매주 반복
 const WEEK_DOWS = [1, 2, 3, 4, 5, 6, 0];
 const SCHED_EMOJIS = ['📌', '⏰', '🍚', '📚', '💻', '💪', '🏃', '🧘', '🚿', '😴', '🧹', '🎧', '📞', '🎮', '📺', '🪖', '✍️', '☕'];
 const DOW_ALIAS = { 일: 0, 월: 1, 화: 2, 수: 3, 목: 4, 금: 5, 토: 6 };
@@ -783,102 +784,54 @@ function parseDows(list) {
   }
   return [...out];
 }
-// 일정 넣기: 자정을 넘기면(23:00~07:00) 그날 밤과 다음 날 새벽 두 칸으로 나눈다
 function schedAdd(sc, dows, f, now) {
-  const s = toMin(f.start), e = toMin(f.end), made = [];
-  const push = (dow, start, end) => {
-    const b = { id: newId(), dow, start, end, title: f.title, emoji: f.emoji || '📌', color: f.color ?? 0, at: now };
-    sc.blocks.push(b); made.push(b);
-  };
-  for (const d of dows) {
-    if (e > s) push(d, f.start, f.end);
-    else { push(d, f.start, '24:00'); if (e > 0) push((d + 1) % 7, '00:00', f.end); }
-  }
+  const made = dows.map(dow => {
+    const b = { id: newId(), dow, title: f.title, emoji: f.emoji || '📌', at: now };
+    if (f.start) b.start = f.start;
+    if (f.end) b.end = f.end;
+    if (f.memo) b.memo = f.memo;
+    return b;
+  });
+  sc.blocks.push(...made);
   return made;
 }
-const schedLine = b => `${b.start}~${b.end} ${b.title}`;
-
-// 겹치는 칸은 옆으로 나눠 놓는다
-function laneOf(list) {
-  const out = new Map();
-  let group = [], lanes = [], end = -1;
-  const flush = () => { group.forEach(x => out.set(x.b.id, { lane: x.lane, of: lanes.length })); group = []; lanes = []; };
-  for (const b of list) {
-    const s = toMin(b.start), e = toMin(b.end);
-    if (s >= end) { flush(); end = -1; }
-    let lane = lanes.findIndex(le => le <= s);
-    if (lane < 0) { lane = lanes.length; lanes.push(e); } else lanes[lane] = e;
-    group.push({ b, lane });
-    end = Math.max(end, e);
-  }
-  flush();
-  return out;
-}
+const timeOf = b => (b.start ? `${b.start}${b.end ? `~${b.end}` : ''}` : '');
+const schedLine = b => `${timeOf(b) ? `${timeOf(b)} ` : ''}${b.title}`;
 
 function viewWeek() {
-  const all = blocksOf();
-  const first = all.length ? Math.min(...all.map(b => Math.floor(toMin(b.start) / 60))) : 7;
-  const last = all.length ? Math.max(...all.map(b => Math.ceil(toMin(b.end) / 60))) : 23;
-  const from = Math.min(7, first), to = Math.max(23, last);
-  const hours = to - from, todayDow = NOW.getDay();
-  if (UI.wsel == null) UI.wsel = todayDow;
-  const nowMin = NOW.getHours() * 60 + NOW.getMinutes();
-  const cols = WEEK_DOWS.map(d => {
-    const list = blocksOf(d), lanes = laneOf(list);
-    const blocks = list.map(b => {
-      const s = toMin(b.start), e = toMin(b.end), l = lanes.get(b.id);
-      const short = e - s < 45;
-      return `<button class="wk-b${short ? ' short' : ''}${d === todayDow && s <= nowMin && nowMin < e ? ' now' : ''}" data-blk="${esc(b.id)}"
-        style="--c:${PAL[(b.color ?? 0) % PAL.length]}; --t:${(s - from * 60) / 60}; --h:${(e - s) / 60}; --l:${l.lane}; --n:${l.of}"
-        aria-label="${DAY[d]}요일 ${esc(schedLine(b))}"><b>${esc(b.title)}</b>${short ? '' : `<small class="num">${b.start}</small>`}</button>`;
-    }).join('');
-    const line = d === todayDow && nowMin >= from * 60 && nowMin < to * 60 ? `<i class="wk-now" style="--t:${(nowMin - from * 60) / 60}"></i>` : '';
-    return `<div class="wk-col${d === todayDow ? ' today' : ''}" data-dow="${d}" data-from="${from}" data-hours="${hours}">${blocks}${line}</div>`;
+  const todayDow = NOW.getDay();
+  const days = WEEK_DOWS.map((d, n) => {
+    const list = blocksOf(d), isToday = d === todayDow;
+    return `<section class="panel wd-card anim${isToday ? ' today' : ''}" style="--i:${1 + n}" aria-label="${DAY[d]}요일">
+      <div class="wd-head"><b>${DAY[d]}</b>${isToday ? '<span class="chip">오늘</span>' : ''}
+        <button class="wd-add" data-blk-add="${d}" aria-label="${DAY[d]}요일에 넣기">+</button></div>
+      ${list.length ? `<ul class="wd-list">${list.map(b => `<li><button class="wd-row" data-blk="${esc(b.id)}">
+          <span class="emoji" aria-hidden="true">${esc(b.emoji || '📌')}</span>
+          <span class="wd-txt"><b>${esc(b.title)}</b>${b.memo ? `<small>${esc(b.memo)}</small>` : ''}</span>
+          ${timeOf(b) ? `<span class="wd-time num">${timeOf(b)}</span>` : ''}</button></li>`).join('')}</ul>`
+        : '<p class="wd-empty">비어 있어요</p>'}
+    </section>`;
   }).join('');
-  const sel = UI.wsel, selList = blocksOf(sel);
   return `
     <div class="view-title anim" style="--i:0">${ICON.star}<h1>일정표</h1></div>
     ${ready() ? '' : statusPanel(1)}
-    <div class="wk-wrap">
-      <section class="panel wk anim" style="--i:1; --hours:${hours}" aria-label="주간 일정표">
-        <div class="wk-head"><span></span>${WEEK_DOWS.map(d => `<button class="wk-day${d === todayDow ? ' today' : ''}" data-wsel="${d}" aria-pressed="${d === sel}">${DAY[d]}</button>`).join('')}</div>
-        <div class="wk-body">
-          <div class="wk-hours">${Array.from({ length: hours }, (_, i) => `<span class="num">${from + i}</span>`).join('')}</div>
-          ${cols}
-        </div>
-      </section>
-      <div class="wk-side">
-        <div class="sec anim" style="--i:2"><h2>${DAY[sel]}요일</h2><span class="num">${selList.length ? `${selList.length}개` : ''}</span></div>
-        <section class="panel anim wk-list" style="--i:3">
-          ${selList.length ? selList.map(b => `<button class="wk-row" data-blk="${esc(b.id)}" style="--c:${PAL[(b.color ?? 0) % PAL.length]}">
-              <span class="wk-time num">${b.start}<small>${b.end}</small></span>
-              <span class="emoji" aria-hidden="true">${esc(b.emoji || '📌')}</span><b>${esc(b.title)}</b></button>`).join('')
-            : '<p class="empty">아직 정한 일정이 없어요</p>'}
-          <button class="btn" data-blk-add="${sel}">+ 일정 추가</button>
-        </section>
-      </div>
-    </div>`;
+    <div class="wd-grid">${days}</div>`;
 }
 
-// 일정 넣기·고치기. preset: { dow, start, end } (빈 곳을 눌렀을 때)
+// 일정 넣기·고치기. preset: { dow }
 function schedSheet(id, preset = {}) {
   const cur = id ? (S.sched.blocks || []).find(b => b.id === id) : null;
-  const f = {
-    dows: cur ? [cur.dow] : [preset.dow ?? UI.wsel ?? NOW.getDay()],
-    emoji: cur?.emoji || '📌', color: cur?.color ?? 0,
-  };
-  const start = cur?.start || preset.start || '09:00', end = cur?.end || preset.end || toHM(Math.min(24 * 60, toMin(start) + 60));
-  openSheet(`<div class="sh-head" style="--c:${PAL[f.color % PAL.length]}" id="scHead"><span class="q-icon"><span class="emoji" aria-hidden="true" id="scIcon">${esc(f.emoji)}</span></span>
+  const f = { dows: cur ? [cur.dow] : [preset.dow ?? NOW.getDay()], emoji: cur?.emoji || '📌' };
+  openSheet(`<div class="sh-head" style="--c:var(--cyan)"><span class="q-icon"><span class="emoji" aria-hidden="true" id="scIcon">${esc(f.emoji)}</span></span>
       <div><h3>${cur ? '일정 고치기' : '일정 추가'}</h3><p>매주 반복돼요</p></div></div>
     <div class="sh-sec"><span class="label">요일${cur ? '' : ' (여러 개 고를 수 있어요)'}</span>
       <div class="parts" id="scDow">${WEEK_DOWS.map(d => `<button class="pchip" data-d="${d}" aria-pressed="${f.dows.includes(d)}">${DAY[d]}</button>`).join('')}</div>
       ${cur ? '' : '<div class="parts" id="scDowQ"><button class="pchip" data-q="평일">평일</button><button class="pchip" data-q="주말">주말</button><button class="pchip" data-q="매일">매일</button></div>'}</div>
-    <div class="sh-sec"><span class="label">이름</span><input class="field" id="scTitle" maxlength="30" placeholder="예: 기상, 점심, 공부" value="${esc(cur?.title || '')}"></div>
-    <div class="sh-sec"><span class="label">시간</span><div class="sc-time"><input class="field num" type="time" id="scStart" step="300" value="${start}"><span>~</span><input class="field num" type="time" id="scEnd" step="300" value="${end === '24:00' ? '00:00' : end}"></div></div>
+    <div class="sh-sec"><span class="label">이름</span><input class="field" id="scTitle" maxlength="30" placeholder="예: 운동, 공부, 빨래" value="${esc(cur?.title || '')}"></div>
+    <div class="sh-sec"><span class="label">메모 (없어도 돼요)</span><input class="field" id="scMemo" maxlength="60" placeholder="예: 등 운동, 토익 2장" value="${esc(cur?.memo || '')}"></div>
+    <div class="sh-sec"><span class="label">시간 (없어도 돼요)</span><div class="sc-time"><input class="field num" type="time" id="scStart" step="300" value="${cur?.start || ''}"><span>~</span><input class="field num" type="time" id="scEnd" step="300" value="${cur?.end || ''}"></div></div>
     <div class="sh-sec"><span class="label">아이콘</span><div class="emo-grid" id="scEmoji">${SCHED_EMOJIS.map(e =>
       `<button class="emo" data-e="${e}" aria-pressed="${e === f.emoji}" aria-label="${e}"><span class="emoji">${e}</span></button>`).join('')}</div></div>
-    <div class="sh-sec"><span class="label">색</span><div class="sc-colors" id="scColor">${PAL.map((c, i) =>
-      `<button data-c="${i}" style="--c:${c}" aria-pressed="${i === f.color}" aria-label="색 ${i + 1}"></button>`).join('')}</div></div>
     <div class="btn-row">${cur ? '<button class="btn ghost" id="scDel">빼기</button>' : '<button class="btn ghost" id="scMore">넣고 하나 더</button>'}<button class="btn" id="scSave">${cur ? '저장' : '넣기'}</button></div>`, body => {
     const $ = q => body.querySelector(q);
     const press = (box, attr, on) => box.querySelectorAll(`[${attr}]`).forEach(x => x.setAttribute('aria-pressed', on(x.getAttribute(attr))));
@@ -892,32 +845,29 @@ function schedSheet(id, preset = {}) {
     });
     $('#scDowQ')?.addEventListener('click', e => { const b = e.target.closest('[data-q]'); if (b) { f.dows = parseDows(b.dataset.q); paintDows(); } });
     $('#scEmoji').addEventListener('click', e => { const b = e.target.closest('[data-e]'); if (!b) return; f.emoji = b.dataset.e; $('#scIcon').textContent = f.emoji; press($('#scEmoji'), 'data-e', v => v === f.emoji); });
-    $('#scColor').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (!b) return; f.color = Number(b.dataset.c); $('#scHead').style.setProperty('--c', PAL[f.color]); press($('#scColor'), 'data-c', v => Number(v) === f.color); });
     const read = () => {
       const title = $('#scTitle').value.trim();
       if (!title) { toast('이름을 넣어 주세요'); $('#scTitle').focus(); return null; }
       if (!f.dows.length) { toast('요일을 골라 주세요'); return null; }
-      const s = normHM($('#scStart').value), e0 = normHM($('#scEnd').value);
-      if (!s || !e0) { toast('시간을 넣어 주세요'); return null; }
-      const e = e0 === '00:00' ? '24:00' : e0;
-      if (s === e) { toast('끝나는 시간을 다시 봐 주세요'); return null; }
-      return { title, start: s, end: e, emoji: f.emoji, color: f.color };
+      const start = normHM($('#scStart').value), end = normHM($('#scEnd').value);
+      if (end && !start) { toast('시작 시간도 넣어 주세요'); return null; }
+      return { title, memo: $('#scMemo').value.trim(), start, end, emoji: f.emoji };
     };
     const save = async more => {
       const v = read(); if (!v) return;
       const sc = clone(S.sched), now = new Date().toISOString();
       sc.blocks = sc.blocks || [];
       if (cur) {
-        if (toMin(v.end) <= toMin(v.start)) { toast('자정을 넘기는 일정은 빼고 새로 넣어 주세요'); return; }
         const t = sc.blocks.find(b => b.id === id);
-        t.history = [...(t.history || []), { dow: t.dow, start: t.start, end: t.end, title: t.title, emoji: t.emoji, color: t.color, at: now }];
-        Object.assign(t, v, { dow: f.dows[0] });
+        t.history = [...(t.history || []), { dow: t.dow, start: t.start, end: t.end, title: t.title, memo: t.memo, emoji: t.emoji, at: now }];
+        Object.assign(t, { dow: f.dows[0], title: v.title, emoji: v.emoji });
+        for (const k of ['start', 'end', 'memo']) { if (v[k]) t[k] = v[k]; else delete t[k]; }
       } else schedAdd(sc, f.dows, v, now);
       try {
         await putSched(sc);
-        logAct(`일정 ${cur ? '고침' : '추가'} · ${f.dows.map(d => DAY[d]).join('')} ${v.start}~${v.end} ${v.title}`);
+        logAct(`일정 ${cur ? '고침' : '추가'} · ${f.dows.map(d => DAY[d]).join('')} ${schedLine(v)}`);
         toast(cur ? '저장했어요' : '넣었어요');
-        if (more) { $('#scTitle').value = ''; $('#scStart').value = $('#scEnd').value; $('#scEnd').value = toHM(Math.min(24 * 60 - 5, toMin(v.end === '24:00' ? '23:00' : v.end) + 60)); $('#scTitle').focus(); }
+        if (more) { $('#scTitle').value = ''; $('#scMemo').value = ''; $('#scStart').value = ''; $('#scEnd').value = ''; $('#scTitle').focus(); }
         else closeSheet();
       } catch (err) { saveFail(); }
     };
@@ -2788,22 +2738,10 @@ $view.addEventListener('click', e => {
   if (sp) { if (suppressClick) { suppressClick = false; return; } shopSheet(sp.dataset.shop); return; }
   if (e.target.closest('[data-plan]')) { planSheet(); return; }
   if (e.target.closest('[data-anime-add]')) { animeAddSheet(null); return; }
-  const wsel = e.target.closest('[data-wsel]');
-  if (wsel) { UI.wsel = Number(wsel.dataset.wsel); paint('update'); return; }
   const blk = e.target.closest('[data-blk]');
   if (blk) { schedSheet(blk.dataset.blk); return; }
   const blkAdd = e.target.closest('[data-blk-add]');
   if (blkAdd) { schedSheet(null, { dow: Number(blkAdd.dataset.blkAdd) }); return; }
-  const wcol = e.target.closest('.wk-col');
-  if (wcol) {
-    // 빈 곳을 누르면 그 시각(30분 단위)부터 한 시간짜리로
-    const r = wcol.getBoundingClientRect(), hr = r.height / Number(wcol.dataset.hours);
-    const m = Math.floor(((e.clientY - r.top) / hr) * 2) * 30 + Number(wcol.dataset.from) * 60;
-    const s = Math.max(0, Math.min(23 * 60, m));
-    UI.wsel = Number(wcol.dataset.dow);
-    schedSheet(null, { dow: UI.wsel, start: toHM(s), end: toHM(s + 60) });
-    return;
-  }
   const ani = e.target.closest('[data-anime]');
   if (ani) { animeSheet(ani.dataset.anime); return; }
   if (e.target.closest('[data-budget]')) { budgetSheet(); return; }
@@ -2881,30 +2819,21 @@ const slim = t => {
 };
 
 function instructions() {
-  const tk = shiftKey(TODAY, 1);
   const hm = `${pad(NOW.getHours())}:${pad(NOW.getMinutes())}`;
-  const split = [1, 2, 3, 4, 5, 6, 0].map(d => `${DAY[d]} ${S.split[d]}`).join(', ');
   const week = WEEK_DOWS.map(d => `${DAY[d]}: ${blocksOf(d).map(schedLine).join(', ') || '없음'}`).join('\n');
   return `너는 '일상 매니저' 앱 안에 있는 매니저야. 사용자가 말하는 대로 앱 안의 기록을 넣고, 고치고, 숨겨.
 규칙:
 - 한국어로 짧고 친근하게 답해. 무엇을 어디에 넣었는지 한 줄로 알려줘.
 - 기록을 바꿀 때는 반드시 도구를 써. 도구가 성공하지 않았으면 했다고 말하지 마.
-- 사용자가 말하지 않은 내용을 지어내지 마. 날짜·요일·시간이 애매하면 넣기 전에 물어봐.
-- '오늘', '내일', '토요일' 같은 말은 아래 날짜를 기준으로 YYYY-MM-DD로 바꿔.
-- 일정표는 매주 반복되는 주간 시간표야. '평일 7시 기상', '월수금 19~21시 운동'처럼 요일·시각이 있는 반복 일정은 add_schedule, 고치거나 빼려면 get_schedule로 id를 찾고 update_schedule/remove_schedule. 자정을 넘기는 일정(취침 23~07시)은 그대로 넣으면 저절로 나뉘어.
-- 특정 날짜에 할 일(체크하는 것)은 오늘 루틴의 할 일: add_todo. 시간이 걸리는 할 일은 minutes(분)에, 개수 같은 양은 amount에 넣어. 사이트 개발은 kind "dev", 운동은 kind "workout", 감사한 점 3개는 kind "thanks".
-- 감사한 점은 그날 자정 전까지만 적을 수 있고, 지나면 탈락이야.
-- 앱에 보이는 기록은 전부 도구로 바꿀 수 있어: 일정표, 할 일·감사한 점·운동, 애니 저장소. 무엇을 고칠지 모르면 get_schedule·get_day·get_data로 먼저 찾아봐. 기록은 지우지 않고 숨기기만 해.
-- 돈 관리·내 물건·사고 싶은 것은 지금 앱에서 꺼 두었어. 그런 요청이면 지금은 꺼져 있다고 알려줘.
+- 사용자가 말하지 않은 내용을 지어내지 마. 요일이 애매하면 넣기 전에 물어봐.
+- 일정표는 한 주를 요일(월~일)마다 하루 단위로 짠 것이고 매주 반복돼. '월수금 운동', '평일 공부', '토요일 빨래'처럼 말하면 add_schedule. 시간은 사용자가 말했을 때만 start/end에 넣어. 고치거나 빼려면 get_schedule로 id를 찾고 update_schedule/remove_schedule.
+- 앱에 보이는 기록은 전부 도구로 바꿀 수 있어: 일정표, 애니 저장소. 무엇을 고칠지 모르면 get_schedule·get_data로 먼저 찾아봐. 기록은 지우지 않고 숨기기만 해.
+- 오늘 루틴(체크하는 할 일)·돈 관리·내 물건·사고 싶은 것은 지금 앱에서 꺼 두었어. 그런 요청이면 지금은 꺼져 있다고 알려주고, 요일 일정이면 일정표에 넣을지 물어봐.
 - 할 수 없는 건 앱 화면이나 기능을 새로 만들거나 바꾸는 일(코딩)뿐이야. 그런 요청이면 대화 밖 개발 세션에서 한다고 알려줘.
 
 지금: ${TODAY} ${DAY[NOW.getDay()]}요일 ${hm}
 주간 일정표:
 ${week}
-오늘(${TODAY}) 할 일: ${JSON.stringify(todosOf(TODAY).map(slim))}
-내일(${tk}) 할 일: ${JSON.stringify(todosOf(tk).map(slim))}
-오늘 운동 부위: ${partOf(TODAY)}, 내일 운동 부위: ${partOf(tk)}
-주간 운동 루틴: ${split}
 애니 저장소: 본 애니 ${animeOf().length}편 (목록은 get_data 애니). 새로 봤다고 하면 add_anime(search에는 마이애니리스트에서 찾을 영어·일본어 로마자 제목, 시리즈는 보통 1기).`;
 }
 
@@ -2927,51 +2856,52 @@ function makeTools(before, acts) {
   return [
     {
       name: 'get_schedule',
-      description: 'Returns the weekly timetable (일정표): blocks that repeat every week, grouped by weekday, with ids.',
+      description: 'Returns the weekly schedule (일정표): for each weekday, the things to do that day (repeat every week), with ids. start/end are optional times.',
       inputSchema: { type: 'object', properties: {} },
-      execute: () => Object.fromEntries(WEEK_DOWS.map(d => [DAY[d], blocksOf(d).map(b => ({ id: b.id, start: b.start, end: b.end, title: b.title, emoji: b.emoji }))])),
+      execute: () => Object.fromEntries(WEEK_DOWS.map(d => [DAY[d], blocksOf(d).map(b => ({ id: b.id, title: b.title, memo: b.memo, start: b.start, end: b.end, emoji: b.emoji }))])),
     },
     {
       name: 'add_schedule',
-      description: 'Adds a block to the weekly timetable (repeats every week). days: weekdays like ["월","수"] or "평일", "주말", "매일". start/end HH:MM (24h; end "24:00" = midnight). If end is earlier than start (e.g. sleep 23:00~07:00) it is split across midnight automatically.',
+      description: 'Adds something to do on weekdays in the weekly schedule (repeats every week). days: like ["월","수"] or "평일", "주말", "매일". start/end: optional HH:MM (24h), only if the user gave a time. memo: optional detail.',
       inputSchema: { type: 'object', properties: {
-        days: { type: 'array', items: { type: 'string' } }, start: { type: 'string' }, end: { type: 'string' },
-        title: { type: 'string' }, emoji: { type: 'string', description: 'one emoji' },
-      }, required: ['days', 'start', 'end', 'title'] },
+        days: { type: 'array', items: { type: 'string' } }, title: { type: 'string' }, memo: { type: 'string' },
+        start: { type: 'string' }, end: { type: 'string' }, emoji: { type: 'string', description: 'one emoji' },
+      }, required: ['days', 'title'] },
       execute: async input => {
         const dows = parseDows(input.days);
         if (!dows.length) throw new Error('days가 비어 있어요');
         const title = String(input.title || '').trim().slice(0, 30);
         if (!title) throw new Error('title이 비어 있어요');
-        const start = needHM(input.start, 'start'), end = needHM(input.end, 'end');
-        if (start === end) throw new Error('start와 end가 같아요');
+        const start = input.start ? needHM(input.start, 'start') : null, end = input.end ? needHM(input.end, 'end') : null;
         keep('schedule/main', S.sched);
         const sc = clone(S.sched); sc.blocks = sc.blocks || [];
-        const made = schedAdd(sc, dows, { title, start, end: end === '00:00' ? '24:00' : end, emoji: String(input.emoji || '📌').slice(0, 8), color: sc.blocks.length % PAL.length }, new Date().toISOString());
+        const made = schedAdd(sc, dows, { title, start, end: start ? end : null, memo: String(input.memo || '').trim().slice(0, 60), emoji: String(input.emoji || '📌').slice(0, 8) }, new Date().toISOString());
         await putSched(sc);
-        acts.push(`일정 추가: ${dows.map(d => DAY[d]).join('')} ${start}~${end} ${title}`);
+        acts.push(`일정 추가: ${dows.map(d => DAY[d]).join('')} ${schedLine(made[0])}`);
         return { ok: true, ids: made.map(b => b.id) };
       },
     },
     {
       name: 'update_schedule',
-      description: 'Changes one block of the weekly timetable by id (from get_schedule): title, start, end (HH:MM), day (one weekday), emoji.',
+      description: 'Changes one item of the weekly schedule by id (from get_schedule): title, memo, day (one weekday), emoji, start/end (HH:MM; empty string clears the time).',
       inputSchema: { type: 'object', properties: {
-        id: { type: 'string' }, title: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, day: { type: 'string' }, emoji: { type: 'string' },
+        id: { type: 'string' }, title: { type: 'string' }, memo: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, day: { type: 'string' }, emoji: { type: 'string' },
       }, required: ['id'] },
       execute: async input => {
         findBlock(input.id);
         keep('schedule/main', S.sched);
         const sc = clone(S.sched), t = sc.blocks.find(b => b.id === String(input.id)), now = new Date().toISOString();
-        const next = { ...t };
-        if (input.title) next.title = String(input.title).trim().slice(0, 30);
-        if (input.start) next.start = needHM(input.start, 'start');
-        if (input.end) { const e = needHM(input.end, 'end'); next.end = e === '00:00' ? '24:00' : e; }
-        if (input.day != null) next.dow = parseDows([input.day])[0];
-        if (input.emoji) next.emoji = String(input.emoji).slice(0, 8);
-        if (toMin(next.end) <= toMin(next.start)) throw new Error('end가 start보다 늦어야 해요. 자정을 넘기면 지우고 add_schedule로 다시 넣어');
-        t.history = [...(t.history || []), { dow: t.dow, start: t.start, end: t.end, title: t.title, emoji: t.emoji, at: now }];
-        Object.assign(t, next);
+        t.history = [...(t.history || []), { dow: t.dow, start: t.start, end: t.end, title: t.title, memo: t.memo, emoji: t.emoji, at: now }];
+        if (input.title) t.title = String(input.title).trim().slice(0, 30);
+        if (input.day != null) t.dow = parseDows([input.day])[0];
+        if (input.emoji) t.emoji = String(input.emoji).slice(0, 8);
+        for (const k of ['memo', 'start', 'end']) {
+          if (input[k] == null) continue;
+          const v = String(input[k]).trim();
+          if (!v) delete t[k];
+          else t[k] = k === 'memo' ? v.slice(0, 60) : needHM(v, k);
+        }
+        if (!t.start) delete t.end;
         await putSched(sc);
         acts.push(`일정 고침: ${DAY[t.dow]} ${schedLine(t)}`);
         return { ok: true };
@@ -2979,7 +2909,7 @@ function makeTools(before, acts) {
     },
     {
       name: 'remove_schedule',
-      description: 'Hides blocks from the weekly timetable by ids (from get_schedule). The record is kept.',
+      description: 'Hides items from the weekly schedule by ids (from get_schedule). The record is kept.',
       inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } } }, required: ['ids'] },
       execute: async input => {
         const ids = [].concat(input.ids || []).map(String);
