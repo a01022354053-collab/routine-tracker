@@ -275,6 +275,33 @@ async function putSched(v) {
 // 시간 있는 것은 시각 순으로 먼저, 없는 것은 넣은 순서대로
 const blocksOf = dow => (S.sched.blocks || []).filter(b => !b.removed && (dow == null || b.dow === dow))
   .sort((a, b) => (!a.start - !b.start) || String(a.start || '').localeCompare(String(b.start || '')) || String(a.at || '').localeCompare(String(b.at || '')));
+// 타자로 친 시간 읽기: '19:00~21:00', '7시', '오후 2시-4시', '저녁 7시 반', '1930' → { start, end? }. 못 읽으면 null
+function parseTimeText(text) {
+  const raw = String(text || '').replace(/\s+/g, '');
+  if (!raw) return {};
+  const parts = raw.split(/~|-|–|부터|에서/).map(x => x.replace(/까지$/, '')).filter(Boolean);
+  if (!parts.length || parts.length > 2) return null;
+  let pm = null;
+  const one = (t, prevPm) => {
+    const m = t.match(/^(오전|오후|아침|낮|저녁|밤|새벽)?(\d{1,2})(?:(?::|시)(\d{1,2}|반)?분?)?$/) || t.match(/^(오전|오후|아침|낮|저녁|밤|새벽)?(\d{1,2})(\d{2})$/);
+    if (!m) return null;
+    let h = +m[2], mi = m[3] === '반' ? 30 : +(m[3] || 0);
+    const word = m[1];
+    const after = word ? ['오후', '저녁', '밤'].includes(word) || (word === '낮' && h < 6) : prevPm;
+    if (after && h < 12) h += 12;
+    if (word) pm = after;
+    if (h > 24 || mi > 59 || (h === 24 && mi)) return null;
+    return `${pad(h)}:${pad(mi)}`;
+  };
+  const start = one(parts[0], false);
+  if (!start) return null;
+  if (parts.length === 1) return { start };
+  let end = one(parts[1], pm);
+  if (!end) return null;
+  // '7시~9시'처럼 끝이 시작보다 이르면 오후로 본다
+  if (end <= start && +end.slice(0, 2) < 12) end = `${pad(+end.slice(0, 2) + 12)}${end.slice(2)}`;
+  return end > start ? { start, end } : null;
+}
 const normHM = v => {
   const m = String(v ?? '').trim().match(/^(\d{1,2})(?::(\d{2}))?$/);
   if (!m || +m[1] > 24 || +(m[2] || 0) > 59 || (+m[1] === 24 && +(m[2] || 0))) return null;
@@ -902,7 +929,7 @@ function schedSheet(id, preset = {}) {
       ${cur ? '' : '<div class="parts" id="scDowQ"><button class="pchip" data-q="평일">평일</button><button class="pchip" data-q="주말">주말</button><button class="pchip" data-q="매일">매일</button></div>'}</div>
     <div class="sh-sec"><span class="label">이름</span><input class="field" id="scTitle" maxlength="30" placeholder="예: 운동, 공부, 빨래" value="${esc(cur?.title || '')}"></div>
     <div class="sh-sec"><span class="label">메모 (없어도 돼요)</span><input class="field" id="scMemo" maxlength="60" placeholder="예: 등 운동, 토익 2장" value="${esc(cur?.memo || '')}"></div>
-    <div class="sh-sec"><span class="label">시간 (없어도 돼요)</span><div class="sc-time"><input class="field num" type="time" id="scStart" step="300" value="${cur?.start || ''}"><span>~</span><input class="field num" type="time" id="scEnd" step="300" value="${cur?.end || ''}"></div></div>
+    <div class="sh-sec"><span class="label">시간 (없어도 돼요)</span><input class="field" id="scTime" maxlength="30" autocomplete="off" placeholder="예: 19:00~21:00, 오후 2시-4시, 7시 반" value="${esc(timeOf(cur || {}))}"></div>
     <div class="sh-sec"><span class="label">아이콘</span><div class="emo-grid" id="scEmoji">${SCHED_EMOJIS.map(e =>
       `<button class="emo" data-e="${e}" aria-pressed="${e === f.emoji}" aria-label="${e}"><span class="emoji">${e}</span></button>`).join('')}</div></div>
     <div class="btn-row">${cur ? '<button class="btn ghost" id="scDel">빼기</button>' : '<button class="btn ghost" id="scMore">넣고 하나 더</button>'}<button class="btn" id="scSave">${cur ? '저장' : '넣기'}</button></div>`, body => {
@@ -922,8 +949,9 @@ function schedSheet(id, preset = {}) {
       const title = $('#scTitle').value.trim();
       if (!title) { toast('이름을 넣어 주세요'); $('#scTitle').focus(); return null; }
       if (!f.dows.length) { toast('요일을 골라 주세요'); return null; }
-      const start = normHM($('#scStart').value), end = normHM($('#scEnd').value);
-      if (end && !start) { toast('시작 시간도 넣어 주세요'); return null; }
+      const tm = parseTimeText($('#scTime').value);
+      if (!tm) { toast('시간을 알아볼 수 없어요. 예: 19:00~21:00'); $('#scTime').focus(); return null; }
+      const { start, end } = tm;
       return { title, memo: $('#scMemo').value.trim(), start, end, emoji: f.emoji };
     };
     const save = async more => {
@@ -940,7 +968,7 @@ function schedSheet(id, preset = {}) {
         await putSched(sc);
         logAct(`일정 ${cur ? '고침' : '추가'} · ${f.dows.map(d => DAY[d]).join('')} ${schedLine(v)}`);
         toast(cur ? '저장했어요' : '넣었어요');
-        if (more) { $('#scTitle').value = ''; $('#scMemo').value = ''; $('#scStart').value = ''; $('#scEnd').value = ''; $('#scTitle').focus(); }
+        if (more) { $('#scTitle').value = ''; $('#scMemo').value = ''; $('#scTime').value = ''; $('#scTitle').focus(); }
         else closeSheet();
       } catch (err) { saveFail(); }
     };
@@ -951,7 +979,8 @@ function schedSheet(id, preset = {}) {
       Object.assign(sc.blocks.find(b => b.id === id), { removed: true, removedAt: new Date().toISOString() });
       try { await putSched(sc); logAct(`일정 뺌 · ${DAY[cur.dow]} ${schedLine(cur)}`); toast('뺐어요 (기록은 남아요)'); closeSheet(); } catch (e) { saveFail(); }
     });
-    if (!cur) setTimeout(() => $('#scTitle').focus(), 320);
+    $('#scTime').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); save(false); } });
+    setTimeout(() => (cur ? $('#scTime') : $('#scTitle')).focus(), 320);
   });
 }
 
@@ -2943,7 +2972,7 @@ function makeTools(before, acts) {
     if (!b) throw new Error(`id ${id} 일정이 없어요. get_schedule로 먼저 확인하세요`);
     return b;
   };
-  const needHM = (v, name) => { const hm = normHM(v); if (!hm) throw new Error(`${name}은(는) HH:MM 형식이어야 해요`); return hm; };
+  const needHM = (v, name) => { const hm = normHM(v) || parseTimeText(v)?.start; if (!hm) throw new Error(`${name}은(는) HH:MM 형식이어야 해요`); return hm; };
   return [
     {
       name: 'get_schedule',
