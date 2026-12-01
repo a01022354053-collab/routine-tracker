@@ -799,7 +799,7 @@ const timeOf = b => (b.start ? `${b.start}${b.end ? `~${b.end}` : ''}` : '');
 const schedLine = b => `${timeOf(b) ? `${timeOf(b)} ` : ''}${b.title}`;
 
 // 위에 '내가 하는 일'을 모아 두고, 요일을 고른 다음 일을 누르면 그 요일에 바로 들어간다
-// 사용자가 보통 하는 일(2026-12-01 사용자가 알려 줌). 저장소에 tasks가 아직 없으면 이걸 쓰고, 처음 고칠 때 저장소에 들어간다
+// 사용자가 보통 하는 일(2026-12-01 사용자가 알려 줌). 화면에서는 저장된 목록에 없는 기본 일을 붙여 보이고, 고칠 때 저장소에 같이 들어간다
 const DEFAULT_TASKS = [
   { id: 'dt-elec', title: '전기', emoji: '⚡' },
   { id: 'dt-emath', title: '전기수학', emoji: '🧮' },
@@ -808,9 +808,12 @@ const DEFAULT_TASKS = [
   { id: 'dt-dev', title: '사이트 개발', emoji: '💻' },
   { id: 'dt-story', title: '사이트 이야기 제작', emoji: '✍️' },
   { id: 'dt-jpvlog', title: '일본 브이로그 시청', emoji: '🇯🇵' },
+  { id: 'dt-workout', title: '운동', emoji: '💪' },
 ];
-const taskList = sc => (sc.tasks = sc.tasks ?? clone(DEFAULT_TASKS));
-const myTasks = () => (S.sched.tasks ?? DEFAULT_TASKS).filter(t => !t.removed);
+// 기본 목록에 나중에 더한 것도 보이게: 저장된 목록에 그 id가 없으면(뺀 것 포함) 뒤에 붙인다
+const withDefaults = list => [...list, ...clone(DEFAULT_TASKS.filter(d => !list.some(t => t.id === d.id || t.title === d.title)))];
+const taskList = sc => (sc.tasks = withDefaults(sc.tasks || []));
+const myTasks = () => withDefaults(S.sched.tasks || []).filter(t => !t.removed);
 function viewWeek() {
   const todayDow = NOW.getDay();
   if (UI.wsel == null) UI.wsel = todayDow;

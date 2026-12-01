@@ -39,7 +39,7 @@
 
 ## 저장소(db) 구조 — 규칙: 소유자만 읽고 쓴다
 **기록은 절대 지우지 않는다.** 지울 때는 `removed: true`, `removedAt`을 붙여 숨기고, 고칠 때는 예전 값을 `history`에 남긴다. 문서도 지우지 않는다.
-- `schedule/main`: `{ tasks: [{ id, title, emoji, at, removed? }](내가 하는 일, 없으면 app.js `DEFAULT_TASKS` = 사용자가 알려 준 전기·전기수학·경제 공부·심리학 공부·사이트 개발·사이트 이야기 제작·일본 브이로그 시청), blocks: [{ id, dow(0=일), title, emoji, memo?, start? 'HH:MM', end?, at, history?, removed? }] }` — 주간 일정표
+- `schedule/main`: `{ tasks: [{ id, title, emoji, at, removed? }](내가 하는 일, 없으면 app.js `DEFAULT_TASKS` = 사용자가 알려 준 전기·전기수학·경제 공부·심리학 공부·사이트 개발·사이트 이야기 제작·일본 브이로그 시청·운동, 저장된 목록에 없는 기본 일은 붙여 보임), blocks: [{ id, dow(0=일), title, emoji, memo?, start? 'HH:MM', end?, at, history?, removed? }] }` — 주간 일정표
 - `days/<YYYY-MM-DD>`: `{ date, todos: [{ id, emoji, title, minutes?, amount?, done, kind?, note?, items?, removed? }] }`
   - `kind`: 없음(일반) · `dev`(사이트 개발, `note`=무엇을 할지) · `workout`(운동, 부위는 `workout/`에서) · `thanks`(감사한 점 3개, `items`)
 - `workout/<YYYY-MM-DD>`: `{ date, part, plan }` — 없으면 주간 루틴의 그 요일 부위
