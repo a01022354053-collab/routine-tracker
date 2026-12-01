@@ -768,7 +768,7 @@ const ready = () => UI.status === 'ok';
 /* ---------- 화면: 주간 일정표 ---------- */
 // 한 주를 요일(월~일)마다 하루 카드로 둔다. 카드 안에는 그날 할 것들(시간은 있어도 되고 없어도 된다), 매주 반복
 const WEEK_DOWS = [1, 2, 3, 4, 5, 6, 0];
-const SCHED_EMOJIS = ['📌', '⏰', '🍚', '📚', '💻', '💪', '🏃', '🧘', '🚿', '😴', '🧹', '🎧', '📞', '🎮', '📺', '🪖', '✍️', '☕'];
+const SCHED_EMOJIS = ['📌', '⚡', '🧮', '📈', '🧠', '🇯🇵', '⏰', '🍚', '📚', '💻', '💪', '🏃', '🧘', '🚿', '😴', '🧹', '🎧', '📞', '🎮', '📺', '🪖', '✍️', '☕'];
 const DOW_ALIAS = { 일: 0, 월: 1, 화: 2, 수: 3, 목: 4, 금: 5, 토: 6 };
 // '월', '월요일', 1, '평일', '주말', '매일' → 요일 번호들
 function parseDows(list) {
@@ -799,7 +799,18 @@ const timeOf = b => (b.start ? `${b.start}${b.end ? `~${b.end}` : ''}` : '');
 const schedLine = b => `${timeOf(b) ? `${timeOf(b)} ` : ''}${b.title}`;
 
 // 위에 '내가 하는 일'을 모아 두고, 요일을 고른 다음 일을 누르면 그 요일에 바로 들어간다
-const myTasks = () => (S.sched.tasks || []).filter(t => !t.removed);
+// 사용자가 보통 하는 일(2026-12-01 사용자가 알려 줌). 저장소에 tasks가 아직 없으면 이걸 쓰고, 처음 고칠 때 저장소에 들어간다
+const DEFAULT_TASKS = [
+  { id: 'dt-elec', title: '전기', emoji: '⚡' },
+  { id: 'dt-emath', title: '전기수학', emoji: '🧮' },
+  { id: 'dt-econ', title: '경제 공부', emoji: '📈' },
+  { id: 'dt-psy', title: '심리학 공부', emoji: '🧠' },
+  { id: 'dt-dev', title: '사이트 개발', emoji: '💻' },
+  { id: 'dt-story', title: '사이트 이야기 제작', emoji: '✍️' },
+  { id: 'dt-jpvlog', title: '일본 브이로그 시청', emoji: '🇯🇵' },
+];
+const taskList = sc => (sc.tasks = sc.tasks ?? clone(DEFAULT_TASKS));
+const myTasks = () => (S.sched.tasks ?? DEFAULT_TASKS).filter(t => !t.removed);
 function viewWeek() {
   const todayDow = NOW.getDay();
   if (UI.wsel == null) UI.wsel = todayDow;
@@ -865,7 +876,7 @@ function taskSheet() {
       if (!title) { toast('이름을 넣어 주세요'); $('#tkTitle').focus(); return; }
       if (myTasks().some(t => t.title === title)) { toast('이미 있어요'); return; }
       const sc = clone(S.sched);
-      sc.tasks = [...(sc.tasks || []), { id: newId(), title, emoji, at: new Date().toISOString() }];
+      sc.tasks = [...taskList(sc), { id: newId(), title, emoji, at: new Date().toISOString() }];
       try {
         await putSched(sc); logAct(`내가 하는 일 추가 · ${title}`); toast('넣었어요');
         if (more) { $('#tkTitle').value = ''; $('#tkTitle').focus(); } else closeSheet();
@@ -2802,7 +2813,7 @@ $view.addEventListener('click', e => {
   const task = e.target.closest('[data-task]');
   if (task) {
     if (UI.taskEdit) {
-      const sc = clone(S.sched), t = (sc.tasks || []).find(x => x.id === task.dataset.task);
+      const sc = clone(S.sched), t = taskList(sc).find(x => x.id === task.dataset.task);
       Object.assign(t, { removed: true, removedAt: new Date().toISOString() });
       putSched(sc).then(() => logAct(`내가 하는 일 뺌 · ${t.title}`)).catch(saveFail);
       if (!myTasks().length) UI.taskEdit = false;
@@ -2950,7 +2961,7 @@ function makeTools(before, acts) {
       execute: async input => {
         keep('schedule/main', S.sched);
         const sc = clone(S.sched), now = new Date().toISOString(), done = [];
-        sc.tasks = sc.tasks || [];
+        taskList(sc);
         for (const r of [].concat(input.remove || [])) {
           const t = sc.tasks.find(x => !x.removed && x.title === String(r).trim());
           if (!t) throw new Error(`내가 하는 일에 '${r}'이(가) 없어요`);
