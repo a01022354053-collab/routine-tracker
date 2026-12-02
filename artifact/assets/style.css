@@ -1231,3 +1231,20 @@ button.plan-line:active { opacity: .7; }
 @media (min-width: 960px) {
   .wd-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; align-items: start; }
 }
+
+/* 가계부: 아이폰 문자 자동 연동 안내(시트) */
+.sms-steps { display: grid; gap: 8px; margin: 8px 0 2px; padding-left: 20px; font-size: 14px; line-height: 1.55; color: var(--ink-2); }
+.sms-steps li { list-style: decimal; }
+.sms-steps b { color: var(--ink); font-weight: 700; }
+.sms-url {
+  display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 12px 14px;
+  border-radius: 14px; background: var(--t-card-2);
+}
+.sms-url code { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: var(--t-text); overflow-wrap: anywhere; }
+.sms-url .t-mini { margin-left: 0; flex: none; }
+.sms-note { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: var(--t-sub); }
+.sms-note b { color: var(--t-text); font-weight: 700; }
+.sms-result { margin: 10px 0 0; font-size: 14px; font-weight: 600; color: var(--t-sub); min-height: 1.2em; }
+.sms-result.ok { color: var(--t-blue-text); }
+.sms-result.bad { color: var(--t-red); }
+.sms-card .t-row { margin-bottom: 10px; }

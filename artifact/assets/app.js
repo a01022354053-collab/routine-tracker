@@ -37,7 +37,7 @@ const MENU = [
   { id: 'today', emoji: '📅', name: '오늘 루틴' , hidden: true },
   { id: 'archive', emoji: '🗂️', name: '저장소' },
   { id: 'chat', emoji: '💬', name: '매니저와 대화' },
-  { id: 'money', emoji: '💰', name: '돈 관리' , hidden: true },
+  { id: 'money', emoji: '💰', name: '가계부' },
   { id: 'fixed', emoji: '🧾', name: '고정 지출' , hidden: true },
   { id: 'items', emoji: '🎒', name: '내 물건' , hidden: true },
   { id: 'shopping', emoji: '🛒', name: '사고 싶은 것' , hidden: true },
@@ -45,9 +45,9 @@ const MENU = [
 ];
 const SHOWN = MENU.filter(x => !x.hidden);
 // 숨긴 화면의 매니저 도구도 빼 둔다
+// 가계부(#money)는 다시 켰으니 돈 도구는 매니저도 쓸 수 있다(2026-12-02). 고정 지출은 가계부의 이번 달 관리에 나와서 같이 켠다
 const HIDDEN_TOOLS = new Set(['get_day', 'add_todo', 'update_todo', 'remove_todo', 'set_thanks', 'set_workout', 'set_weekly_split',
-  'set_balance', 'add_expense', 'add_income', 'update_expense', 'remove_expense', 'transfer', 'cancel_transfer',
-  'set_account_group', 'set_money_plan', 'set_fixed', 'set_budget', 'set_savings', 'set_stock', 'add_item', 'update_item', 'add_shopping', 'update_shopping']);
+  'add_item', 'update_item', 'add_shopping', 'update_shopping']);
 
 /* ---------- 작은 도구 ---------- */
 const pad = n => String(n).padStart(2, '0');
@@ -1198,7 +1198,7 @@ const dayLabelT = d => `${parseKey(d).getDate()}일 ${DAY[parseKey(d).getDay()]}
 function txRowHTML(mk, x) {
   const inc = x.type === 'in', c = inc ? { emoji: '💵', name: '입금' } : catOf(x.cat);
   const t = x.at ? new Date(x.at) : null;
-  const sub = [bankName(x.bank), c.name].filter(Boolean).join(' · ');
+  const sub = [bankName(x.bank) || x.issuer, c.name].filter(Boolean).join(' · ');
   return `<button class="t-row tx" data-exp="${mk}|${esc(x.id)}">
     <span class="ico"><span class="emoji" aria-hidden="true">${c.emoji}</span></span>
     <span class="txt"><b>${esc(x.title)}</b><small>${esc(sub)}</small></span>
@@ -1280,10 +1280,22 @@ function viewMoney() {
   };
 
   return `
-    <div class="view-title anim" style="--i:0">${ICON.star}<h1>돈 관리</h1></div>
+    <div class="view-title anim" style="--i:0">${ICON.star}<h1>가계부</h1></div>
     ${ready() ? '' : statusPanel(1)}
     <div class="money-grid toss-view">
       <div class="money-col">
+        <section class="t-card anim sms-card" style="--i:1">
+          <button class="t-row link" data-sms-help>
+            <span class="ico"><span class="emoji" aria-hidden="true">📱</span></span>
+            <span class="txt"><b>아이폰 문자 자동 연동</b><small>카드·은행 결제 문자가 오면 가계부에 저절로 쌓여요</small></span>
+            ${ICON.next}
+          </button>
+          <div class="t-btns">
+            <button class="t-btn" data-sms-help>설정 안내</button>
+            <button class="t-btn primary" data-sms-test>시험 결제 5,500원</button>
+          </div>
+        </section>
+
         <section class="t-card anim" style="--i:1">
           <span class="t-label">내 자산</span>
           <div class="t-big num"${wonAttr(total)}</div>
@@ -1441,6 +1453,84 @@ function trRowHTML(mk, x, forBank) {
     <span class="txt"><b>${bankName(x.from)} → ${bankName(x.to)}</b><small>이체${x.memo ? ` · ${esc(x.memo)}` : ''}</small></span>
     <span class="amt num move ${sign === '+' ? 'in' : ''}">${sign}${won(x.amount)}</span>
   </button>`;
+}
+
+// 아이폰 단축어로 결제 문자를 보내면 /api/expense가 가계부에 넣는다.
+// 화면에서는 설정 안내를 보여 주고, 단축어를 만들기 전에도 시험 결제 한 번으로 바로 확인할 수 있게 한다.
+const smsSample = () => { const d = new Date(); return `[토스] ${pad(d.getHours())}:${pad(d.getMinutes())} 스타벅스 5,500원 결제`; };
+const smsOrigin = () => (location.origin && /^https?:/.test(location.origin) ? location.origin : 'https://leeseong06.kro.kr');
+
+// 문자로 들어온 한 줄을 화면에 바로 보이게 한다(서버가 이미 저장했으니 다시 쓰지 않는다)
+function applySmsItem(b) {
+  const it = b?.item;
+  if (!it || !it.date) return;
+  const mk = it.date.slice(0, 7);
+  const items = [...(S.spend[mk]?.items || [])];
+  if (!it.id || !items.some(x => x.id === it.id)) items.push({ ...it, at: it.at || new Date().toISOString() });
+  S.spend[mk] = { month: mk, items };
+  if (b.balance != null && it.bank) {
+    S.money = { ...S.money, balances: { ...S.money.balances, [it.bank]: b.balance }, balanceAt: { ...(S.money.balanceAt || {}), [it.bank]: new Date().toISOString() } };
+  }
+  UI.my = NOW.getFullYear(); UI.mm = NOW.getMonth();
+  refresh();
+}
+
+async function sendSmsTest(btn, out) {
+  if (!window.__webMode) { if (out) { out.textContent = '웹(leeseong06.kro.kr)에서 열면 시험해 볼 수 있어요'; out.className = 'sms-result bad'; } else toast('웹에서만 돼요'); return; }
+  const say = (t, cls = '') => { if (out) { out.textContent = t; out.className = `sms-result ${cls}`; } else toast(t); };
+  if (btn) btn.disabled = true;
+  say('보내는 중…');
+  try {
+    const r = await fetch('/api/expense', {
+      method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: smsSample() }),
+    });
+    const b = await r.json().catch(() => ({}));
+    if (!r.ok || !b.ok) { say(b.message || b.error || `보내지 못했어요 (${r.status})`, 'bad'); return; }
+    applySmsItem(b);
+    const tail = b.balance != null && b.item?.bank ? ` · ${bankName(b.item.bank)} 잔액 ${won(b.balance)}` : '';
+    say(b.duplicate ? `${b.item.title} ${won(b.item.amount)} · 이미 가계부에 있어요` : `${b.item.title} ${won(b.item.amount)} · 가계부에 들어갔어요${tail}`, 'ok');
+  } catch (e) {
+    say('연결하지 못했어요. 잠시 후 다시 해 주세요.', 'bad');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function smsSheet() {
+  const web = !!window.__webMode;
+  const url = `${smsOrigin()}/api/expense?token=앱비밀번호`;
+  openSheet(`<div class="sh-head"><span class="q-icon"><span class="emoji" aria-hidden="true">📱</span></span>
+      <div><h3>아이폰 문자 자동 연동</h3><p>카드·은행 결제 문자가 오면 가계부에 저절로 쌓여요</p></div></div>
+    ${web ? '' : '<div class="banner due">웹(leeseong06.kro.kr)에서 열면 설정하고 시험해 볼 수 있어요</div>'}
+    <div class="sh-sec">
+      <span class="label">한 번만 이렇게 해 두면 돼요</span>
+      <ol class="sms-steps">
+        <li>아이폰 <b>단축어</b> 앱 → 아래 <b>자동화</b> → <b>개인용 자동화 만들기</b> → <b>메시지 수신</b></li>
+        <li>보낸 사람에 카드사 이름(예: <b>신한카드</b>, <b>토스</b>, <b>농협</b>)을 넣고 <b>즉시 실행</b>을 켜요 (물어보지 않고 백그라운드로 돌아가요)</li>
+        <li>동작으로 <b>URL의 내용 가져오기</b>를 넣고 주소는 아래 주소로 넣어요</li>
+        <li>방법은 <b>POST</b>, 요청 본문은 <b>텍스트</b>로 두고 내용에 <b>단축어 입력</b>을 넣으면 끝이에요</li>
+      </ol>
+    </div>
+    <div class="sh-sec">
+      <span class="label">주소 (앱비밀번호 자리에 이 앱 비밀번호)</span>
+      <div class="sms-url"><code id="smsUrl">${esc(url)}</code><button class="t-mini" type="button" id="smsCopy">복사</button></div>
+      <p class="sms-note">비밀번호를 주소에 넣기 싫으면 Vercel에 <b>EXPENSE_TOKEN</b>을 하나 정해 넣고 그 값을 쓰면 돼요. 주소를 아는 사람만 넣을 수 있어요.</p>
+    </div>
+    <div class="sh-sec">
+      <span class="label">지금 바로 확인</span>
+      <p class="sms-note">누르면 오늘 시각으로 스타벅스 5,500원이 들어가요. 들어간 줄은 내역에서 눌러 고치거나 뺄 수 있어요.</p>
+      <button class="btn" id="smsTest"${web ? '' : ' disabled'}>시험 결제(스타벅스 5,500원) 전송해보기</button>
+      <p class="sms-result" id="smsResult" role="status"></p>
+    </div>`, body => {
+    body.querySelector('#smsCopy')?.addEventListener('click', async e => {
+      const t = body.querySelector('#smsUrl').textContent;
+      try { await navigator.clipboard.writeText(t); e.currentTarget.textContent = '복사했어요'; }
+      catch { toast('길게 눌러 복사해 주세요'); }
+    });
+    const btn = body.querySelector('#smsTest'), out = body.querySelector('#smsResult');
+    btn?.addEventListener('click', () => sendSmsTest(btn, out));
+  }, 'toss');
 }
 
 // 토스 송금 화면처럼: 어디서 → 어디로, 큰 금액, 빠른 금액 버튼
@@ -2828,6 +2918,9 @@ $view.addEventListener('click', e => {
   if (acct) { accountSheet(acct.dataset.acct); return; }
   const addEx = e.target.closest('[data-add-expense]');
   if (addEx) { expenseSheet(addEx.dataset.addExpense || TODAY.slice(0, 7), null); return; }
+  if (e.target.closest('[data-sms-help]')) { smsSheet(); return; }
+  const smt = e.target.closest('[data-sms-test]');
+  if (smt) { sendSmsTest(smt, null); return; }
   if (e.target.closest('[data-bal-all]')) { balanceAllSheet(); return; }
   if (e.target.closest('[data-item-add]')) { itemSheet(null); return; }
   const itc = e.target.closest('[data-item]');
@@ -2946,8 +3039,9 @@ function instructions() {
 - 사용자가 말하지 않은 내용을 지어내지 마. 요일이 애매하면 넣기 전에 물어봐.
 - 일정표는 한 주를 요일(월~일)마다 하루 단위로 짠 것이고 매주 반복돼. '월수금 운동', '평일 공부', '토요일 빨래'처럼 말하면 add_schedule. 시간은 사용자가 말했을 때만 start/end에 넣어. 고치거나 빼려면 get_schedule로 id를 찾고 update_schedule/remove_schedule.
 - 일정표 위의 '내가 하는 일'은 사용자가 보통 하는 일 목록이야(요일을 고르고 누르면 그 요일에 들어감). '내가 하는 일은 운동, 공부…'처럼 알려주면 set_my_tasks로 넣고 빼.
-- 앱에 보이는 기록은 전부 도구로 바꿀 수 있어: 일정표, 애니 저장소. 무엇을 고칠지 모르면 get_schedule·get_data로 먼저 찾아봐. 기록은 지우지 않고 숨기기만 해.
-- 오늘 루틴(체크하는 할 일)·돈 관리·내 물건·사고 싶은 것은 지금 앱에서 꺼 두었어. 그런 요청이면 지금은 꺼져 있다고 알려주고, 요일 일정이면 일정표에 넣을지 물어봐.
+- 앱에 보이는 기록은 전부 도구로 바꿀 수 있어: 일정표, 가계부(지출·입금·잔액·이체·관리 목록·고정 지출·적금·주식), 애니 저장소. 무엇을 고칠지 모르면 get_schedule·get_data로 먼저 찾아봐. 기록은 지우지 않고 숨기기만 해.
+- 돈 이야기가 나오면 add_expense/add_income으로 가계부에 넣고, 말로 들은 지출은 apply_to_balance를 켜서 잔액도 같이 줄여. 은행 앱 캡처에서 읽은 거래는 잔액이 이미 반영돼 있으니 꺼.
+- 오늘 루틴(체크하는 할 일)·내 물건·사고 싶은 것은 지금 앱에서 꺼 두었어. 그런 요청이면 지금은 꺼져 있다고 알려주고, 요일 일정이면 일정표에 넣을지 물어봐.
 - 할 수 없는 건 앱 화면이나 기능을 새로 만들거나 바꾸는 일(코딩)뿐이야. 그런 요청이면 대화 밖 개발 세션에서 한다고 알려줘.
 
 지금: ${TODAY} ${DAY[NOW.getDay()]}요일 ${hm}
